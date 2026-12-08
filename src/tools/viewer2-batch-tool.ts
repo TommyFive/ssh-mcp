@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events';
 import { z } from 'zod';
 import { PolicyRefusedError, type ToolDeps, type Pipeline } from './pipeline.js';
+import { failureStatus, exitStatus } from './command-status.js';
 import { redactText } from '../guard/redactor.js';
 import { TOOL_DESCRIPTIONS as D } from './descriptions.js';
 
@@ -11,6 +12,8 @@ const MAX_BATCH_TIME_MS = 45000;
 type BatchItem = {
   index: number;
   status: 'completed' | 'refused' | 'failed' | 'cancelled';
+  code?: string;
+  recovery?: string;
   exitCode?: number | null;
   signal?: string;
   durationMs?: number;
@@ -60,7 +63,10 @@ export function registerReadCommandsBatch(
             await auditFailure(
               makeCtx(extra, profile), profile ?? '(default)', { command }, 'read-only', new Error(message),
             );
-            items.push({ index, status: invalid ? 'refused' : 'cancelled', message });
+            items.push({
+              index, status: invalid ? 'refused' : 'cancelled',
+              code: invalid ? 'invalid-arguments' : 'cancelled', message,
+            });
             continue;
           }
           try {
@@ -77,8 +83,7 @@ export function registerReadCommandsBatch(
               const sudoPassword = rt.conn.getSudoPassword?.();
               const secrets = sudoPassword ? [sudoPassword] : [];
               item = {
-                index, status: 'completed', exitCode: audited.exitCode ?? null,
-                signal: audited.signal, durationMs: audited.durationMs,
+                index, status: 'completed', ...exitStatus(audited, rt.command, true),
                 stdout: boundedOutput(audited.stdout, secrets),
                 stderr: boundedOutput(audited.stderr, secrets),
               };
@@ -88,7 +93,10 @@ export function registerReadCommandsBatch(
           } catch (error) {
             const message = boundedOutput(error instanceof Error ? error.message : String(error), []).slice(0, 500);
             const status = signal.aborted ? 'cancelled' : error instanceof PolicyRefusedError ? 'refused' : 'failed';
-            items.push({ index, status, message });
+            items.push({
+              index, status, message,
+              ...failureStatus(error, error instanceof PolicyRefusedError ? error.evaluation : undefined),
+            });
           }
         }
         const text = items.map((item) => {
@@ -100,7 +108,7 @@ export function registerReadCommandsBatch(
         return {
           content: [{ type: 'text' as const, text }],
           structuredContent: { items },
-          isError: items.some((item) => item.status !== 'completed' || item.exitCode !== 0 || item.signal),
+          isError: items.some((item) => item.status !== 'completed' || (item.code !== 'ok' && item.code !== 'expected-nonzero')),
         };
       } finally {
         clearTimeout(timer);

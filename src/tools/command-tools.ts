@@ -1,10 +1,22 @@
 import { z } from 'zod';
+import { redactText } from '../guard/redactor.js';
+import { failureStatus, exitStatus } from './command-status.js';
 import { shellSingleQuote } from '../guard/sanitizer.js';
 import { TOOL_DESCRIPTIONS as D } from './descriptions.js';
-import { commandOutput, textResult } from './results.js';
+import { commandOutput, textResult, type ToolResult } from './results.js';
 import { PolicyRefusedError, type ToolDeps, type Pipeline } from './pipeline.js';
 import type { CommandResult } from '../types.js';
 import { recommendCommandProfile } from '../policy/profile-recommendation.js';
+
+async function reportCommandFailure(call: () => Promise<ToolResult>) {
+  try {
+    return await call();
+  } catch (error) {
+    const status = failureStatus(error, error instanceof PolicyRefusedError ? error.evaluation : undefined);
+    const message = redactText(error instanceof Error ? error.message : String(error), { entropyScan: true });
+    return { ...textResult(message + '\n' + status.recovery), structuredContent: status, isError: true };
+  }
+}
 
 /** Tools that run a command on the remote host. */
 export function registerCommandTools(
@@ -44,11 +56,11 @@ export function registerCommandTools(
     },
     { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     async ({ command, profile }, extra) => {
-      return runAudited(
+      return reportCommandFailure(() => runAudited(
         command,
         { toolName: 'read-command', failureClass: 'read-only', enforceClass: 'read-only', profile, extra },
-        execAndReport(),
-      );
+        execAndReport({ readOnly: true }),
+      ));
     },
   );
 
@@ -64,7 +76,7 @@ export function registerCommandTools(
     },
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({ command, profile, session, tty }, extra) => {
-      return runAudited(
+      return reportCommandFailure(() => runAudited(
         command,
         { toolName: 'run-command', failureClass: 'safe', profile, session, extra },
         async (rt) => {
@@ -79,9 +91,12 @@ export function registerCommandTools(
               tty, onProgress: rt.onProgress, abortSignal: rt.abortSignal,
             });
           }
-          return { audited, output: commandOutput(audited) };
+          return { audited, output: {
+            ...commandOutput(audited),
+            structuredContent: exitStatus(audited, rt.command, false),
+          } };
         },
-      );
+      ));
     },
   );
 
@@ -95,7 +110,7 @@ export function registerCommandTools(
     },
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({ command, profile }, extra) => {
-      return runAudited(
+      return reportCommandFailure(() => runAudited(
         command,
         {
           toolName: 'privileged-command',
@@ -135,7 +150,7 @@ export function registerCommandTools(
           const sudoPassword = rt.conn.getSudoPassword();
           return execAndReport({ stdin: sudoPassword ? sudoPassword + '\n' : undefined })(rt);
         },
-      );
+      ));
     },
   );
 

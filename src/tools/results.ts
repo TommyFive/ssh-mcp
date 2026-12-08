@@ -5,7 +5,7 @@ export function syntheticSuccess(profile: string): CommandResult {
   return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, profile };
 }
 
-export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
+export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
 
 export function textResult(text: string): ToolResult {
   return { content: [{ type: 'text' as const, text }] };

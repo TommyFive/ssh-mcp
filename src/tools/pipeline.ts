@@ -6,6 +6,7 @@ import type { PolicyEngine, PolicyResource } from '../policy/engine.js';
 import type { AuditStore } from '../audit/store.js';
 import { sanitizeCommand } from '../guard/sanitizer.js';
 import { requestApproval } from '../guard/elicitation.js';
+import { exitStatus } from './command-status.js';
 import { commandOutput, type ToolResult } from './results.js';
 import { CommandQuota } from '../policy/quota.js';
 import { formatReadOnlyRejection } from '../policy/classifier.js';
@@ -490,7 +491,7 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
   }
 
   /** Run a command over the connection and report it verbatim to the client. */
-  function execAndReport(opts: { stdin?: string; timeoutMs?: number; maxOutputBytes?: number } = {}) {
+  function execAndReport(opts: { stdin?: string; timeoutMs?: number; maxOutputBytes?: number; readOnly?: boolean } = {}) {
     return async (rt: RunContext) => {
       const audited = await rt.conn.exec(rt.command, {
         stdin: opts.stdin,
@@ -504,7 +505,10 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
       // command reads. Scrub it here whatever the exec path was.
       const sudoPassword = rt.conn.getSudoPassword?.();
       const literalSecrets = sudoPassword ? [sudoPassword] : undefined;
-      return { audited, output: commandOutput(audited, { literalSecrets }) };
+      return { audited, output: {
+        ...commandOutput(audited, { literalSecrets }),
+        structuredContent: exitStatus(audited, rt.command, opts.readOnly === true),
+      } };
     };
   }
 
