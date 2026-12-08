@@ -8,6 +8,8 @@ import { TOOL_DESCRIPTIONS as D } from './descriptions.js';
 const MAX_ITEM_OUTPUT = 4096;
 const MAX_ITEM_TIMEOUT_MS = 5000;
 const MAX_BATCH_TIME_MS = 45000;
+const MAX_ACTIVE_BATCHES = 4;
+const activeBatches = new WeakMap<ToolDeps['registry'], number>();
 
 type BatchItem = {
   index: number;
@@ -30,7 +32,7 @@ function boundedOutput(output: string, literalSecrets: string[]): string {
 
 /** Each entry is an independent request to the audited read-only execution pipeline. */
 export function registerReadCommandsBatch(
-  { server }: ToolDeps,
+  { server, registry }: ToolDeps,
   { runAudited, auditFailure, makeCtx }: Pipeline,
 ) {
   server.tool(
@@ -50,6 +52,9 @@ export function registerReadCommandsBatch(
       timer.unref();
       const parent = addAbortListener(extra.signal, () => controller.abort(extra.signal.reason));
       if (extra.signal.aborted) controller.abort(extra.signal.reason);
+      const active = activeBatches.get(registry) ?? 0;
+      const overloaded = active >= MAX_ACTIVE_BATCHES;
+      if (!overloaded) activeBatches.set(registry, active + 1);
       try {
         const batchContext = { requestId: extra.requestId, signal };
         const items: BatchItem[] = [];
@@ -57,15 +62,16 @@ export function registerReadCommandsBatch(
           const invalid = !/^[A-Za-z0-9_./-]+$/.test(argv[0])
             || argv.some((word) => /[^A-Za-z0-9_.:@/+=,-]/.test(word) || word.startsWith('@'));
           const command = invalid ? '(rejected: invalid batch argv)' : argv.join(' ');
-          if (invalid || signal.aborted) {
+          if (invalid || signal.aborted || overloaded) {
             const message = invalid ? 'Use literal argv words without shell syntax or whitespace.'
+              : overloaded ? 'Batch concurrency limit reached. Wait for in-flight batches to finish.'
               : 'Batch deadline or cancellation reached before this entry ran.';
             await auditFailure(
               makeCtx(extra, profile), profile ?? '(default)', { command }, 'read-only', new Error(message),
             );
             items.push({
-              index, status: invalid ? 'refused' : 'cancelled',
-              code: invalid ? 'invalid-arguments' : 'cancelled', message,
+              index, status: invalid || overloaded ? 'refused' : 'cancelled',
+              code: invalid ? 'invalid-arguments' : overloaded ? 'batch-capacity' : 'cancelled', message,
             });
             continue;
           }
@@ -111,6 +117,7 @@ export function registerReadCommandsBatch(
           isError: items.some((item) => item.status !== 'completed' || (item.code !== 'ok' && item.code !== 'expected-nonzero')),
         };
       } finally {
+        if (!overloaded) activeBatches.set(registry, (activeBatches.get(registry) ?? 1) - 1);
         clearTimeout(timer);
         parent[Symbol.dispose]();
       }

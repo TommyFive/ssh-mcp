@@ -25,6 +25,7 @@ const groups = {
     ['lscpu', 'lscpu --sysroot /tmp/test'],
   ],
   openwrt: [
+    ['date', 'date -s 2030-01-01'],
     ['logread -e example-17', 'logread -e example.*'],
     ['iw dev wlan0 link', 'iw dev /tmp/wlan0 link'],
     ['opkg whatdepends test-package', 'opkg whatdepends --test-package'],

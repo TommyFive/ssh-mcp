@@ -72,6 +72,8 @@ export function isPassiveDiagnostic(command: string, profile: Profile): boolean 
       return (linux || extensions.includes('linux-service-diagnostics')) && unitListArguments(args);
     case 'lscpu':
       return linux && args.length === 0;
+    case 'date':
+      return openwrt && args.length === 0;
     case 'logread':
       return openwrt && args.length === 2 && args[0] === '-e' && plainPattern.test(args[1]);
     case 'iw':

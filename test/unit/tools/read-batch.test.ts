@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, type Harness } from './harness.js';
 
 let h: Harness;
@@ -39,6 +39,25 @@ describe('read-commands-batch', () => {
     expect(h.approvalPrompts()).toBe(1);
     expect(h.execCalls).toHaveLength(0);
     expect(h.auditRecords.map((record) => record.ruleId)).toEqual(['tool-class', 'approval-policy']);
+  });
+
+  it('bounds concurrent batches and audits an entry refused for capacity', async () => {
+    h = await createHarness({ role: 'viewer', readOnly: true });
+    let release!: () => void;
+    h.holdExecUntil(new Promise<void>((resolve) => { release = resolve; }));
+    const batch = () => h.client.callTool({
+      name: 'read-commands-batch', arguments: { commands: [['uname', '-s']] },
+    });
+    const inFlight = [batch(), batch(), batch(), batch()];
+    try {
+      await vi.waitFor(() => expect(h.execCalls).toHaveLength(4));
+      const refused = await batch();
+      expect(refused.structuredContent).toMatchObject({ items: [{ status: 'refused', code: 'batch-capacity' }] });
+      expect(h.auditRecords).toHaveLength(1);
+    } finally { release(); }
+    const results = await Promise.all(inFlight);
+    expect(results.every((result) => !result.isError)).toBe(true);
+    expect(h.auditRecords).toHaveLength(5);
   });
 
   it('advises without executing or asking for approval', async () => {

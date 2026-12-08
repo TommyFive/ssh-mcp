@@ -7,9 +7,12 @@ import { textResult } from './results.js';
 
 const MAX_REQUESTS = 6;
 const WINDOW_MS = 60_000;
+// The registry is shared by the process's stdio server or all HTTP sessions.
+const requestTimes = new WeakMap<ToolDeps['registry'], number[]>();
 
-export function registerIcmpHealthTool({ server }: ToolDeps, pipeline: Pipeline) {
-  const started: number[] = [];
+export function registerIcmpHealthTool({ server, registry }: ToolDeps, pipeline: Pipeline) {
+  const started = requestTimes.get(registry) ?? [];
+  requestTimes.set(registry, started);
   server.tool(
     'check-icmp-health',
     D['check-icmp-health'],
