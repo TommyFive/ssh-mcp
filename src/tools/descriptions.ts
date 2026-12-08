@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 
 export const TOOL_DESCRIPTIONS: Record<string, string> = {
+  'check-icmp-health': 'Send one bounded IPv4 ICMP health check from the specified SSH profile to an exact operator-configured address. Uses no DNS, HTTP, proxy, or supplied command.',
   'list-connections': 'List all configured SSH profiles and their connection status. Use this to discover available hosts before running commands.',
   'list-sessions': 'List active sessions for a given SSH profile.',
   'open-session': 'Open a named session on a remote host. Use type="interactive" for stateful shell (CWD/env persists between commands) or type="background" for long-running processes.',

@@ -490,10 +490,12 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
   }
 
   /** Run a command over the connection and report it verbatim to the client. */
-  function execAndReport(opts: { stdin?: string } = {}) {
+  function execAndReport(opts: { stdin?: string; timeoutMs?: number; maxOutputBytes?: number } = {}) {
     return async (rt: RunContext) => {
       const audited = await rt.conn.exec(rt.command, {
         stdin: opts.stdin,
+        timeoutMs: opts.timeoutMs === undefined ? undefined : Math.min(opts.timeoutMs, rt.conn.profile.timeout),
+        maxOutputBytes: opts.maxOutputBytes,
         onProgress: rt.onProgress,
         abortSignal: rt.abortSignal,
       });

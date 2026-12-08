@@ -1,4 +1,5 @@
 import { isPassiveDiagnostic } from './passive-diagnostics.js';
+import { icmpHealthCommand, permitsIcmpHealthProbe } from './icmp-health.js';
 import type {
   CommandClass,
   ParsedCommand,
@@ -262,6 +263,8 @@ export function resolvePolicyRules(
  */
 export interface PolicyResource {
   remotePath?: string;
+  /** Target supplied exclusively by the dedicated ICMP MCP handler. */
+  icmpHealthTarget?: string;
   /**
    * The call writes its remote path. Set by the SFTP upload tools, left unset by the
    * read tools: the never-allowed write paths are refused for a declared write and
@@ -349,13 +352,16 @@ export class PolicyEngine {
     resource: PolicyResource = {},
   ): PolicyEvaluation {
     const parsed = classifyCommand(command);
+    const target = resource.icmpHealthTarget;
+    const scopedIcmp = target !== undefined && command === icmpHealthCommand(target)
+      && permitsIcmpHealthProbe(profile, target);
     // Promote ONLY an upstream 'safe' result for a strictly literal, opt-in
     // diagnostic matcher. Never downgrade destructive/privileged classifications.
     // Upstream built-in denials and remote write-path restrictions still govern.
     const passiveDiagnostic = (parsed.class === 'safe' || parsed.class === 'read-only')
       && isPassiveDiagnostic(command, profile);
     if (parsed.class === 'safe' && (
-        passiveDiagnostic ||
+        scopedIcmp || passiveDiagnostic ||
         isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? [])
         || isExtensionReadOnly(command, profile.readOnlyExtensions ?? [])
     )) {
@@ -369,7 +375,7 @@ export class PolicyEngine {
     // destructive, privileged, or upstream-rejected commands.
     const legacyOptIn = (profile.readOnlyExtensions?.length ?? 0) > 0 ||
       (profile.viewer2Packs?.length ?? 0) > 0;
-    if (legacyOptIn && !passiveDiagnostic && parsed.class === 'read-only' &&
+    if (legacyOptIn && !scopedIcmp && !passiveDiagnostic && parsed.class === 'read-only' &&
         !isLegacyV211ReadOnly(command, profile)) {
       parsed.class = 'safe';
     }
@@ -397,6 +403,13 @@ export class PolicyEngine {
         ruleId: 'denylist',
         reason: denied,
         readOnlyRejection,
+      };
+    }
+
+    if (target !== undefined && !scopedIcmp) {
+      return {
+        decision: 'deny', commandClass: parsed.class, binary: parsed.binary,
+        ruleId: 'health-scope', reason: 'Target is outside the configured ICMP health scope.',
       };
     }
 
@@ -500,6 +513,7 @@ export class PolicyEngine {
           binary: parsed.binary,
           host: profile.host,
           remotePath,
+          icmpHealthTarget: resource.icmpHealthTarget,
           remoteWrite: resource.remoteWrite || undefined,
           remotePathNormalized: remotePath === undefined ? undefined : normalizeRemotePath(remotePath),
           remotePathWindows: remotePath === undefined ? undefined : normalizeRemotePathForWindows(remotePath),
