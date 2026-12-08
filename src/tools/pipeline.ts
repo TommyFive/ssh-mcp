@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { tracer } from '../observability/tracer.js';
 import type { ConnectionRegistry } from '../ssh/connection-registry.js';
@@ -42,6 +43,31 @@ export class PolicyRefusedError extends Error {
   constructor(message: string, readonly evaluation: PolicyEvaluation) {
     super(message);
     this.name = 'PolicyRefusedError';
+  }
+}
+
+function requireClass(evaluation: PolicyEvaluation, requested: CommandClass | undefined, toolName: string) {
+  if (!requested || evaluation.commandClass === requested) return;
+  const suffix = evaluation.readOnlyRejection ? ` ${formatReadOnlyRejection(evaluation.readOnlyRejection)}` : '';
+  throw new PolicyRefusedError(
+    `${toolName} only accepts ${requested} commands, got: ${evaluation.commandClass}${suffix}`,
+    { ...evaluation, decision: 'deny', ruleId: 'tool-class' },
+  );
+}
+
+async function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else listener = addAbortListener(signal, () => reject(signal.reason));
+      }),
+    ]);
+  } finally {
+    listener?.[Symbol.dispose]();
   }
 }
 
@@ -92,7 +118,9 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
     command: string,
     profileName: string,
     toolName: string,
-    resource: PolicyResource = {},
+    resource: PolicyResource,
+    enforceClass?: CommandClass,
+    abortSignal?: AbortSignal,
   ) {
     const span = tracer.startSpan('policy.evaluate');
     span.setAttribute('tool.name', toolName);
@@ -102,8 +130,9 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
       // decision below may have been made under rules that are no longer the live ones,
       // or against a connection the reload has since closed.
       const genAtEval = registry.generation;
-      const conn = await resolveConn(profileName);
-      const evaluation = await policy.evaluateWithOpa(command, conn.profile, toolName, resource);
+      abortSignal?.throwIfAborted();
+      const conn = await abortable(resolveConn(profileName), abortSignal);
+      const evaluation = await abortable(policy.evaluateWithOpa(command, conn.profile, toolName, resource), abortSignal);
       span.setAttribute('policy.decision', evaluation.decision);
       span.setAttribute('command.class', evaluation.commandClass);
       span.setAttribute('command.binary', evaluation.binary);
@@ -115,19 +144,24 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
         );
       }
 
+      abortSignal?.throwIfAborted();
+      requireClass(evaluation, enforceClass, toolName);
       if (evaluation.decision === 'require-approval') {
         // A live grant from an earlier explicit approval of this exact command.
         if (grants.has(conn.profile.name, command, evaluation.commandClass)) {
           span.setAttribute('policy.grant', 'reused');
           if (registry.generation !== genAtEval) {
             // The grant is current, but the evaluation that led here is not.
-            const recheck = await recheckAfterReload(conn, command, toolName, resource, evaluation, 'decision');
+            const recheck = await abortable(
+              recheckAfterReload(conn, command, toolName, resource, evaluation, 'decision'), abortSignal,
+            );
             return { conn, evaluation: recheck.evaluation, approver: undefined };
           }
           return { conn, evaluation, approver: 'jit-grant' };
         }
 
-        const approval = await requestApproval(server, command, conn.profile.name, evaluation);
+        const approval = await requestApproval(server, command, conn.profile.name, evaluation, abortSignal);
+        abortSignal?.throwIfAborted();
         if (!approval.approved) {
           // Two different failures used to share one message. "User did not
           // approve" is true when the user declined and a lie when the client
@@ -143,7 +177,9 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
         // the one current when it is written: a reload landing in between then leaves a
         // grant that never counts.
         if (registry.generation !== genAtEval) {
-          const recheck = await recheckAfterReload(conn, command, toolName, resource, evaluation, 'approval');
+          const recheck = await abortable(
+            recheckAfterReload(conn, command, toolName, resource, evaluation, 'approval'), abortSignal,
+          );
           grants.record(conn.profile.name, command, evaluation.commandClass, { generation: recheck.generation });
           return { conn, evaluation: recheck.evaluation, approver: approval.approver };
         }
@@ -152,7 +188,9 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
       }
 
       if (registry.generation !== genAtEval) {
-        const recheck = await recheckAfterReload(conn, command, toolName, resource, evaluation, 'decision');
+        const recheck = await abortable(
+            recheckAfterReload(conn, command, toolName, resource, evaluation, 'decision'), abortSignal,
+          );
         return { conn, evaluation: recheck.evaluation, approver: undefined };
       }
       return { conn, evaluation, approver: undefined };
@@ -371,7 +409,7 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
   ): Promise<ToolResult> {
     const ctx = makeCtx(opts.extra, opts.profile, opts.session);
     const onProgress = makeProgressSender(opts.extra);
-    const abortSignal = opts.extra?.signal;
+    const abortSignal: AbortSignal | undefined = opts.extra?.signal;
 
     // Named before the try because `auditFailure` needs something to file the record
     // under even when resolution itself is what failed. Reassigned to the resolved name as
@@ -397,25 +435,20 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
         state.command = effective;
       }
 
+      if (opts.enforceClass) {
+        const local = policy.evaluate(effective, profile, opts.resource);
+        if (local.decision === 'deny') {
+          throw new PolicyRefusedError(`POLICY_DENIED: ${local.reason || 'Command not allowed'}`, local);
+        }
+        requireClass(local, opts.enforceClass, opts.toolName);
+      }
+
       const { conn, evaluation, approver } = await checkPolicyAndApprove(
-        effective, profileName, opts.toolName, opts.resource,
+        effective, profileName, opts.toolName, opts.resource ?? {}, opts.enforceClass, abortSignal,
       );
       state.evaluation = evaluation;
-
-      if (opts.enforceClass && evaluation.commandClass !== opts.enforceClass) {
-        // A command that fell to `safe` because a reader was refused read-only —
-        // its grammar rejected an argv word, or the command carries a shell
-        // metacharacter — is one spelling away from the class this tool demands.
-        // Say which word or character, or the caller only learns that the tool
-        // refused it, not why the reader that ran the exact same binary would
-        // not have.
-        const rejectionSuffix = evaluation.readOnlyRejection
-          ? ` ${formatReadOnlyRejection(evaluation.readOnlyRejection)}`
-          : '';
-        throw new Error(
-          `${opts.toolName} only accepts ${opts.enforceClass} commands, got: ${evaluation.commandClass}${rejectionSuffix}`,
-        );
-      }
+      requireClass(evaluation, opts.enforceClass, opts.toolName);
+      abortSignal?.throwIfAborted();
 
       // Counted after the policy allowed it and before it runs: a denied
       // command should not burn quota, and an allowed one should be counted

@@ -1,17 +1,34 @@
+import { addAbortListener } from 'node:events';
 import { z } from 'zod';
-import type { ToolDeps, Pipeline } from './pipeline.js';
-import { textResult } from './results.js';
+import { PolicyRefusedError, type ToolDeps, type Pipeline } from './pipeline.js';
+import { redactText } from '../guard/redactor.js';
 import { TOOL_DESCRIPTIONS as D } from './descriptions.js';
 
-/**
- * One audited SSH execution per command. No shell glue, pipes, redirection,
- * elevation, session reuse, or fail-open policy. This tool intentionally
- * uses the CURRENT production classifier; Viewer2 experimental matching does
- * not silently gain authorization.
- */
+const MAX_ITEM_OUTPUT = 4096;
+const MAX_ITEM_TIMEOUT_MS = 5000;
+const MAX_BATCH_TIME_MS = 45000;
+
+type BatchItem = {
+  index: number;
+  status: 'completed' | 'refused' | 'failed' | 'cancelled';
+  exitCode?: number | null;
+  signal?: string;
+  durationMs?: number;
+  stdout?: string;
+  stderr?: string;
+  message?: string;
+};
+
+function boundedOutput(output: string, literalSecrets: string[]): string {
+  const clean = redactText(output, { entropyScan: true, literalSecrets });
+  return clean.length <= MAX_ITEM_OUTPUT
+    ? clean : clean.slice(0, MAX_ITEM_OUTPUT) + '\n[output truncated]';
+}
+
+/** Each entry is an independent request to the audited read-only execution pipeline. */
 export function registerReadCommandsBatch(
   { server }: ToolDeps,
-  { runAudited, execAndReport, auditFailure, makeCtx }: Pipeline,
+  { runAudited, auditFailure, makeCtx }: Pipeline,
 ) {
   server.tool(
     'read-commands-batch',
@@ -19,57 +36,76 @@ export function registerReadCommandsBatch(
     {
       commands: z.array(
         z.array(z.string().min(1).max(256)).min(1).max(24),
-      ).min(1).max(16).describe('Each entry is one command as literal argv words. No shell syntax.'),
-      profile: z.string().optional().describe('Existing SSH viewer profile'),
+      ).min(1).max(16).describe('One command per literal argv array. Use unquoted words with no shell syntax.'),
+      profile: z.string().optional().describe('Existing SSH profile. Every entry must qualify as read-only.'),
     },
     { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     async ({ commands, profile }, extra) => {
-      const output: string[] = [];
-      let isError = false;
-      for (const [index, argv] of commands.entries()) {
-        // A conservative wire representation: each word must need no quoting.
-        // In particular, shell meta chars, whitespace, globs and expansions
-        // cannot be smuggled across the argv -> shell-string boundary.
-        const valid = argv.every(word => /^[A-Za-z0-9_.:@%/+,-]+$/.test(word));
-        if (!valid) {
-          await auditFailure(
-            makeCtx(extra, profile), profile ?? '(default)',
-            { command: argv.join(' ').slice(0, 5000) }, 'read-only',
-            new Error('Batch argv contains unsupported shell syntax'),
-          );
-          isError = true;
-          output.push('[' + (index + 1) + '] Refused: requires shell syntax or quoting');
-          continue;
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const timer = setTimeout(() => controller.abort(new Error('Batch deadline reached')), MAX_BATCH_TIME_MS);
+      timer.unref();
+      const parent = addAbortListener(extra.signal, () => controller.abort(extra.signal.reason));
+      if (extra.signal.aborted) controller.abort(extra.signal.reason);
+      try {
+        const batchContext = { requestId: extra.requestId, signal };
+        const items: BatchItem[] = [];
+        for (const [index, argv] of commands.entries()) {
+          const invalid = !/^[A-Za-z0-9_./-]+$/.test(argv[0])
+            || argv.some((word) => /[^A-Za-z0-9_.:@/+=,-]/.test(word) || word.startsWith('@'));
+          const command = invalid ? '(rejected: invalid batch argv)' : argv.join(' ');
+          if (invalid || signal.aborted) {
+            const message = invalid ? 'Use literal argv words without shell syntax or whitespace.'
+              : 'Batch deadline or cancellation reached before this entry ran.';
+            await auditFailure(
+              makeCtx(extra, profile), profile ?? '(default)', { command }, 'read-only', new Error(message),
+            );
+            items.push({ index, status: invalid ? 'refused' : 'cancelled', message });
+            continue;
+          }
+          try {
+            let item: BatchItem | undefined;
+            await runAudited(command, {
+              toolName: 'read-commands-batch', failureClass: 'read-only',
+              enforceClass: 'read-only', profile, extra: batchContext,
+            }, async (rt) => {
+              const audited = await rt.conn.exec(rt.command, {
+                timeoutMs: Math.min(rt.conn.profile.timeout, MAX_ITEM_TIMEOUT_MS),
+                maxOutputBytes: MAX_ITEM_OUTPUT,
+                abortSignal: signal,
+              });
+              const sudoPassword = rt.conn.getSudoPassword?.();
+              const secrets = sudoPassword ? [sudoPassword] : [];
+              item = {
+                index, status: 'completed', exitCode: audited.exitCode ?? null,
+                signal: audited.signal, durationMs: audited.durationMs,
+                stdout: boundedOutput(audited.stdout, secrets),
+                stderr: boundedOutput(audited.stderr, secrets),
+              };
+              return { audited, output: { content: [] } };
+            });
+            if (item) items.push(item);
+          } catch (error) {
+            const message = boundedOutput(error instanceof Error ? error.message : String(error), []).slice(0, 500);
+            const status = signal.aborted ? 'cancelled' : error instanceof PolicyRefusedError ? 'refused' : 'failed';
+            items.push({ index, status, message });
+          }
         }
-        const command = argv.join(' ');
-        // The central pipeline throws on policy and input rejection. A batch
-        // must not accidentally abort after the first denied entry; nor should
-        // any handler bypass the pipeline or its individual audit record.
-        try {
-          const result = await runAudited(
-            command,
-            { toolName: 'read-commands-batch', failureClass: 'read-only',
-              enforceClass: 'read-only', profile, extra },
-            execAndReport(),
-          );
-          if (result.isError) isError = true;
-          const lines = result.content
-            .filter((entry): entry is Extract<typeof entry, { type: 'text' }> => entry.type === 'text')
-            .map(entry => entry.text);
-          const remaining = Math.max(0, 262144 - output.join('\n\n').length);
-          const payload = lines.join('\n');
-          const limit = Math.min(remaining, 32768);
-          output.push('[' + (index + 1) + '] ' + command + '\n'
-            + payload.slice(0, limit)
-            + (payload.length > limit ? '\n[output truncated]' : ''));
-        } catch (error) {
-          isError = true;
-          // runAudited already audited the failed item; do not audit twice.
-          const reason = error instanceof Error ? error.message : String(error);
-          output.push('[' + (index + 1) + '] Refused: ' + reason.slice(0, 500));
-        }
+        const text = items.map((item) => {
+          const heading = `[${item.index + 1}]`;
+          if (item.status !== 'completed') return `${heading} ${item.message}`;
+          const output = [item.stdout, item.stderr && `[stderr]\n${item.stderr}`].filter(Boolean).join('\n\n');
+          return `${heading} [exit ${item.exitCode ?? 'unknown'}]` + (output ? '\n' + output : '');
+        }).join('\n\n');
+        return {
+          content: [{ type: 'text' as const, text }],
+          structuredContent: { items },
+          isError: items.some((item) => item.status !== 'completed' || item.exitCode !== 0 || item.signal),
+        };
+      } finally {
+        clearTimeout(timer);
+        parent[Symbol.dispose]();
       }
-      return { ...textResult(output.join('\n\n')), isError };
     },
   );
 }

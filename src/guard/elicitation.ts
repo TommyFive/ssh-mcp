@@ -45,6 +45,7 @@ export async function requestApproval(
   command: string,
   profileName: string,
   evaluation: PolicyEvaluation,
+  signal?: AbortSignal,
 ): Promise<ApprovalResult> {
   const message = `Confirm ${evaluation.commandClass} command on "${profileName}":\n\n${command}`;
 
@@ -71,7 +72,7 @@ export async function requestApproval(
           // was told they had declined (#91).
         },
       },
-      { timeout: APPROVAL_TIMEOUT_MS },
+      { timeout: APPROVAL_TIMEOUT_MS, signal },
     );
 
     // `action` decides. An explicit `confirm: false` from a client that still
