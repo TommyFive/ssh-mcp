@@ -1,3 +1,4 @@
+import { isPassiveDiagnostic } from './passive-diagnostics.js';
 import type {
   CommandClass,
   ParsedCommand,
@@ -351,7 +352,10 @@ export class PolicyEngine {
     // Promote ONLY an upstream 'safe' result for a strictly literal, opt-in
     // diagnostic matcher. Never downgrade destructive/privileged classifications.
     // Upstream built-in denials and remote write-path restrictions still govern.
+    const passiveDiagnostic = (parsed.class === 'safe' || parsed.class === 'read-only')
+      && isPassiveDiagnostic(command, profile);
     if (parsed.class === 'safe' && (
+        passiveDiagnostic ||
         isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? [])
         || isExtensionReadOnly(command, profile.readOnlyExtensions ?? [])
     )) {
@@ -365,7 +369,7 @@ export class PolicyEngine {
     // destructive, privileged, or upstream-rejected commands.
     const legacyOptIn = (profile.readOnlyExtensions?.length ?? 0) > 0 ||
       (profile.viewer2Packs?.length ?? 0) > 0;
-    if (legacyOptIn && parsed.class === 'read-only' &&
+    if (legacyOptIn && !passiveDiagnostic && parsed.class === 'read-only' &&
         !isLegacyV211ReadOnly(command, profile)) {
       parsed.class = 'safe';
     }
