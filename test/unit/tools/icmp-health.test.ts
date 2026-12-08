@@ -31,7 +31,7 @@ describe('scoped ICMP health', () => {
     });
     expect(direct.isError).toBe(true);
     expect(harness.execCalls.map((call) => call.command)).toEqual([`ping -n -c 1 ${scoped}`]);
-    expect(harness.auditRecords.map((record) => record.ruleId)).toEqual(['health-scope', 'default', 'role-binding']);
+    expect(harness.auditRecords.map((record) => record.ruleId)).toEqual(['health-scope', 'default', 'health-scope']);
   });
 
   it('caps request count and retains approval requirements', async () => {
@@ -49,5 +49,29 @@ describe('scoped ICMP health', () => {
     expect(harness.approvalPrompts()).toBe(6);
     expect(harness.auditRecords).toHaveLength(7);
     expect(harness.execCalls).toHaveLength(0);
+  });
+});
+
+describe('Viewer network scope', () => {
+  it.each(['dig example.test', 'host example.test', 'nslookup example.test', 'traceroute example.test',
+    '/usr/bin/ping -c 1 203.0.113.17'])('refuses %s without connecting', async (command) => {
+    harness = await createHarness({ role: 'viewer', readOnly: true });
+    const result = await harness.client.callTool({ name: 'read-command', arguments: { command } });
+    expect(result.structuredContent).toMatchObject({ code: 'health-scope' });
+    expect(harness.execCalls).toHaveLength(0);
+  });
+
+  it('keeps already authorized, scoped ICMP and Admin DNS', async () => {
+    harness = await createHarness({
+      role: 'viewer', readOnly: true, viewer2Packs: ['icmp'], viewer2ProbeTargets: [scoped],
+    });
+    let result = await harness.client.callTool({
+      name: 'read-command', arguments: { command: `ping -c 1 ${scoped}` },
+    });
+    expect(result.isError).toBeFalsy();
+    await harness.close();
+    harness = await createHarness({ role: 'admin' });
+    result = await harness.client.callTool({ name: 'read-command', arguments: { command: 'dig example.test' } });
+    expect(result.isError).toBeFalsy();
   });
 });

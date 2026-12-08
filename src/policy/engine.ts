@@ -45,6 +45,10 @@ export interface PolicyRules {
  */
 const DEFAULT_OPA_TIMEOUT_MS = 10_000;
 
+const TARGET_SELECTING_NETWORK_COMMANDS = new Set([
+  'dig', 'host', 'nslookup', 'ping', 'ping6', 'traceroute', 'traceroute6',
+]);
+
 /** Tiers, most restrictive first. Unknown/unset tiers resolve to the first. */
 export const HOST_GROUPS = ['prod', 'staging', 'dev'] as const;
 
@@ -360,9 +364,9 @@ export class PolicyEngine {
     // Upstream built-in denials and remote write-path restrictions still govern.
     const passiveDiagnostic = (parsed.class === 'safe' || parsed.class === 'read-only')
       && isPassiveDiagnostic(command, profile);
+    const viewerPackMatch = isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? []);
     if (parsed.class === 'safe' && (
-        scopedIcmp || passiveDiagnostic ||
-        isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? [])
+        scopedIcmp || passiveDiagnostic || viewerPackMatch
         || isExtensionReadOnly(command, profile.readOnlyExtensions ?? [])
     )) {
       parsed.class = 'read-only';
@@ -410,6 +414,15 @@ export class PolicyEngine {
       return {
         decision: 'deny', commandClass: parsed.class, binary: parsed.binary,
         ruleId: 'health-scope', reason: 'Target is outside the configured ICMP health scope.',
+      };
+    }
+
+    const networkBinary = parsed.binary.toLowerCase().split(/[/\\]/).pop()?.replace(/\.exe$/, '') ?? '';
+    if ((profile.role === 'viewer' || profile.readOnly) && TARGET_SELECTING_NETWORK_COMMANDS.has(networkBinary)
+        && !scopedIcmp && !(networkBinary === 'ping' && viewerPackMatch)) {
+      return {
+        decision: 'deny', commandClass: parsed.class, binary: parsed.binary,
+        ruleId: 'health-scope', reason: 'Viewer active diagnostics require a supported check with an authorized destination.',
       };
     }
 

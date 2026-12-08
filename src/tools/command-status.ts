@@ -23,7 +23,7 @@ const guidance = {
   'external-policy': 'Check the independent policy service and its decision for this profile.',
   'config-reloaded': 'Review the current profile configuration before sending a fresh request.',
   'command-quota': 'Wait for the profile quota to reset.',
-  'health-scope': 'Select an exact destination already configured for this profile.',
+  'health-scope': 'Use a supported health check and an exact destination configured for that profile.',
   'multiline-command': 'Submit one command per request or use a batch of independent reads.',
   'command-length': 'Shorten the command within the selected profile limit.',
   'invalid-arguments': 'Correct the tool arguments and profile name.',
