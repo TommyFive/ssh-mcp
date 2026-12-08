@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { checkAllServers, allServersUp, setupEnv, createConnection, type ServerStatus } from './fixtures.js';
 import type { SSHConnection } from '../../src/ssh/connection.js';
 import { goneWithin, treeSize, killMarkers } from './process-table.js';
@@ -20,7 +20,7 @@ let conn: SSHConnection;
 
 const TIMEOUT_MARKER = 4711;
 const ABORT_MARKER = 4712;
-const PRE_ABORT_MARKER = 4714;
+const OPENING_CHANNEL_MARKER = 4714;
 
 beforeAll(async () => {
   status = await checkAllServers();
@@ -34,7 +34,7 @@ afterAll(async () => { await conn?.close(); env?.restore(); });
 afterEach(async () => {
   // A leaked process would otherwise sit in the container for its full duration and
   // make the next run's count wrong rather than the next run's *behaviour* wrong.
-  await killMarkers(conn, [TIMEOUT_MARKER, ABORT_MARKER, PRE_ABORT_MARKER]);
+  await killMarkers(conn, [TIMEOUT_MARKER, ABORT_MARKER, OPENING_CHANNEL_MARKER]);
 });
 
 describe.skipIf(!allServersUp(await checkAllServers()))('a stopped exec stops on the host too', () => {
@@ -72,22 +72,40 @@ describe.skipIf(!allServersUp(await checkAllServers()))('a stopped exec stops on
     expect(await goneWithin(conn, ABORT_MARKER, 8000), 'the remote process outlived the cancellation').toBe(true);
   }, 30000);
 
-  it('kills the remote process when the signal was already aborted', async () => {
-    // The third rewired settle path, and the one with the highest leak risk: the abort
-    // lands between `client.exec()` dispatching the command and its callback, so the
-    // command is already running on the host. Nothing in the suite passed a pre-aborted
-    // signal before, so this branch could have been deleted and everything stayed green.
+  it('does not dispatch a command when the signal was already aborted', async () => {
+    const signal = AbortSignal.abort();
+    const dispatch = vi.spyOn(conn.getClient(), 'exec');
+    try {
+      await expect(conn.exec('uname -s', { abortSignal: signal })).rejects.toBe(signal.reason);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
+  it('stops a command cancelled after dispatch while its channel is opening', async () => {
     const ac = new AbortController();
-    ac.abort();
-    const err = await conn
-      .exec(`sleep ${PRE_ABORT_MARKER}`, { timeoutMs: 60000, abortSignal: ac.signal })
-      .then(() => null, (e: Error) => e);
-    expect(err?.message).toMatch(/aborted before execution/);
-    expect(err?.message).not.toMatch(/may still be running/);
+    const client = conn.getClient();
+    const send = client.exec;
+    const dispatch = vi.spyOn(client, 'exec').mockImplementationOnce((...args) => {
+      const result = Reflect.apply(send, client, args);
+      ac.abort();
+      return result;
+    });
+    try {
+      const err = await conn
+        .exec(`sleep ${OPENING_CHANNEL_MARKER}`, { timeoutMs: 60000, abortSignal: ac.signal })
+        .then(() => null, (e: Error) => e);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(err?.message).toMatch(/aborted before execution/);
+      expect(err?.message).not.toMatch(/may still be running/);
+    } finally {
+      dispatch.mockRestore();
+    }
 
     // No in-flight sample here — the command may never become visible — so this asserts
     // only that nothing is left behind.
-    expect(await goneWithin(conn, PRE_ABORT_MARKER, 8000), 'the remote process outlived the cancellation').toBe(true);
+    expect(await goneWithin(conn, OPENING_CHANNEL_MARKER, 8000), 'the remote process outlived the cancellation').toBe(true);
   }, 30000);
 });
 

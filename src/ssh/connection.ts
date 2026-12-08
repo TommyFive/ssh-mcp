@@ -383,7 +383,9 @@ export class SSHConnection {
   }
 
   async exec(rawCommand: string, opts: ExecOpts = {}): Promise<CommandResult> {
+    opts.abortSignal?.throwIfAborted();
     await this.ensureConnected();
+    opts.abortSignal?.throwIfAborted();
     const command = this.applyWorkdir(rawCommand);
     const timeoutMs = opts.timeoutMs ?? this.profile.timeout;
     const startTime = Date.now();
@@ -418,6 +420,8 @@ export class SSHConnection {
         // Re-established per attempt: the refusal can be a dropped connection
         // rather than a refused channel.
         await this.ensureConnected();
+        opts.abortSignal?.throwIfAborted();
+        if (resolved) throw new Error('Command timed out before opening an SSH channel');
         const activeClient = this.getClient();
         return new Promise<ClientChannel>((res, rej) => {
           activeClient.exec(command, execOpts, (err, stream) => (err ? rej(err) : res(stream)));
@@ -457,7 +461,7 @@ export class SSHConnection {
 
         let stdout = '';
         let stderr = '';
-        const maxOutput = this.profile.maxOutputBytes;
+        const maxOutput = Math.min(opts.maxOutputBytes ?? Infinity, this.profile.maxOutputBytes);
         // Read once per command, like maxOutput: a reload mid-stream applies to the
         // next command, not to a buffer already trimmed the other way.
         const truncation = this.profile.outputTruncation;
