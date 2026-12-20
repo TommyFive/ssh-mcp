@@ -37,10 +37,13 @@ export function registerCommandTools(
       const reference = registry.getProfile(profile);
       const recommendation = recommendCommandProfile(policy, reference, registry.listAllProfiles(), command);
       const message = recommendation.status === 'candidate'
-        ? `Local policy candidate: use ${recommendation.tool} with profile "${recommendation.profile}". `
-        : 'No eligible Viewer or Admin profile was found within the selected scope. ';
+        ? `Local policy candidate: use ${recommendation.tool} with profile ${JSON.stringify(recommendation.profile)}. `
+          + (recommendation.approvalRequiredByLocalPolicy ? 'Local approval required. ' : '')
+          + 'Only an explicit execution request checks host permissions, approvals and external policy.'
+        : 'No eligible Viewer or Admin profile was found within the selected scope. '
+          + 'Check the requested operation and profile. Do not retry or elevate automatically.';
       return {
-        ...textResult(message + 'Host permissions, approvals and external policy are verified only when you explicitly call the execution tool.'),
+        ...textResult(message),
         structuredContent: recommendation,
       };
     },
