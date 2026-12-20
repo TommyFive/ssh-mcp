@@ -6,6 +6,26 @@ For a new command, call `recommend-command-profile` with the intended command an
 
 The recommendation describes local policy eligibility. Use the returned tool and profile in a separate call. The actual call applies the current profile, quotas, approval requirements, mandatory denies and any independent policy. Host permissions can still refuse execution. An MCP client must explicitly adopt this workflow. After a denial, unavailable approval, authentication error, timeout, or transport failure, resolve that cause before initiating a new request. An explicitly authorized elevation still goes through `privileged-command` and the configured approval mechanism.
 
+## Review effective permissions
+
+For each managed profile, inspect its SSH account and role together.
+A Viewer role limits the MCP operations but the remote account still has
+its operating-system permissions. Prefer an unprivileged account and verify
+required diagnostics on a test target before switching an existing profile.
+
+The profile's `approvalPolicy` overrides `defaults.approvalMode`. With
+`auto`, the local approval gate skips prompting. Role restrictions,
+mandatory denials and external policy still apply. A client confirmation
+or a temporary SSH broker grant is a separate control. Neither changes
+the server's policy decision. Verify a broker's grant expiry and revocation
+independently, including what happens to an already open connection.
+
+On an isolated target, check allowed reads, explicit denials, cancellation
+and approved operations under the intended policy. Confirm the correct
+account and audit records. Verify the behavior with an expired grant and
+when the broker cannot be reached. Keep a separate recovery path before
+changing profiles, approvals or broker configuration.
+
 ## Passive diagnostic additions
 
 The following grammars are additive to applicable existing profile packs. None is granted by enabling another role. Every command still passes common command classification and deny rules.
@@ -53,3 +73,18 @@ The optional per-line output is created owner-readable and fails if the destinat
 5. On a failed cutover, atomically restore the original symlink target and restart only that LaunchAgent. Restore the backed-up config only if the cutover changed it. Confirm the previous PID's replacement, MCP handshake, discovery and known read canary. Retain the prior release until the rollback window has closed.
 
 The docs under this directory are deployment-independent. The production record and private replay evidence belong in the operator's workspace.
+
+## Release identity and recovery evidence
+
+Keep a private record for each release with the full Git commit, lockfile
+digest, Node.js version, CI run IDs and a sorted list of relative build
+paths with SHA-256 digests. Compare every staged file against the reviewed
+build, checking for additional or missing files. A version string alone
+cannot identify the source. Keep the previous executable, dependencies
+and configuration available until the recovery check passes.
+
+Verify the service manager's command, the resolved executable and the
+running process after cutover. Test discovery, profile advice and a known
+read through the client. Rehearse a rollback in staging and verify the same
+checks on the restored build. Record the result privately. Retire old builds
+only after checking all launchers and the rollback target.

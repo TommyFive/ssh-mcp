@@ -3,6 +3,9 @@
 This branch ports the original fork's opt-in features without importing machine
 identifiers, home directories, live configuration files, or production runbooks.
 
+See the [operator guide](../documentation/authorization/README.md) for profile
+selection, approval boundaries, staging and recovery.
+
 ## Security invariants
 
 - Upstream command classification and permanent deny rules remain authoritative.
@@ -29,6 +32,15 @@ identifiers, home directories, live configuration files, or production runbooks.
    The production installation and configuration must not be changed by this
    branch's creation or testing.
 
+
+## Diagnostic scope
+
+The server advertises the tools independently of profile configuration.
+`recommend-command-profile` evaluates local policy only. The ICMP tool
+requires the `icmp` pack and a permitted literal address in
+`viewer2ProbeTargets`. Existing diagnostic packs also enable
+[additional passive reads](../documentation/authorization/README.md#passive-diagnostic-additions).
+Review those additions when comparing an upgrade to the original reader set.
 
 ## Preserving the 2.11 reader boundary
 
