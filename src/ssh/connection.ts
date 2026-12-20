@@ -10,7 +10,7 @@ import { redactText } from '../guard/redactor.js';
 import { shellSingleQuote } from '../guard/sanitizer.js';
 import { openWithRetry } from './channel-retry.js';
 import { terminateChannel, COULD_NOT_SIGNAL } from './channel-signal.js';
-import { appendCapped, finalizeCapped } from './output-buffer.js';
+import { appendCapped, finalizeCapped, ByteWindow, limitUtf8 } from './output-buffer.js';
 import { OperatorError } from '../errors.js';
 
 /** Fixed text: a reload-closed connection's refusal names nothing from the config. */
@@ -465,6 +465,8 @@ export class SSHConnection {
         // Read once per command, like maxOutput: a reload mid-stream applies to the
         // next command, not to a buffer already trimmed the other way.
         const truncation = this.profile.outputTruncation;
+        const outWindow = opts.maxOutputBytes === undefined ? undefined : new ByteWindow(maxOutput, truncation);
+        const errWindow = opts.maxOutputBytes === undefined ? undefined : new ByteWindow(maxOutput, truncation);
         // Progress reports what arrived, not the buffer's length: in tail mode the
         // buffer shrinks on every trim, and MCP progress must not go backwards.
         let received = 0;
@@ -508,20 +510,23 @@ export class SSHConnection {
 
         stream.on('data', (data: Buffer) => {
           received += data.length;
-          stdout = appendCapped(stdout, data.toString(), maxOutput, truncation);
+          if (outWindow) outWindow.append(data);
+          else stdout = appendCapped(stdout, data.toString(), maxOutput, truncation);
           if (opts.onProgress && Date.now() - lastProgressSent >= PROGRESS_INTERVAL) {
             lastProgressSent = Date.now();
-            let tail = stdout;
+            let tail = outWindow?.text() ?? stdout;
             for (let i = 0; i < 3; i++) {
               const idx = tail.lastIndexOf('\n', tail.length - 2);
               if (idx < 0) break;
               tail = tail.substring(idx + 1);
             }
-            opts.onProgress(received, redactText(tail.trim(), { entropyScan: true }));
+            const preview = redactText(tail.trim(), { entropyScan: true });
+            opts.onProgress(received, outWindow ? limitUtf8(preview, maxOutput) : preview);
           }
         });
         stream.stderr.on('data', (data: Buffer) => {
-          stderr = appendCapped(stderr, data.toString(), maxOutput, truncation);
+          if (errWindow) errWindow.append(data);
+          else stderr = appendCapped(stderr, data.toString(), maxOutput, truncation);
         });
 
         stream.on('close', (code: number, signal: string) => {
@@ -531,8 +536,8 @@ export class SSHConnection {
             clearTimeout(timeoutId);
             this.lastActivity = new Date();
             resolve({
-              stdout: finalizeCapped(stdout, maxOutput, truncation),
-              stderr: finalizeCapped(stderr, maxOutput, truncation),
+              stdout: outWindow?.text() ?? finalizeCapped(stdout, maxOutput, truncation),
+              stderr: errWindow?.text() ?? finalizeCapped(stderr, maxOutput, truncation),
               exitCode: code,
               durationMs: Date.now() - startTime,
               profile: this.profile.name,

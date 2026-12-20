@@ -1,3 +1,4 @@
+import { limitUtf8 } from '../ssh/output-buffer.js';
 import { addAbortListener } from 'node:events';
 import { z } from 'zod';
 import { PolicyRefusedError, type ToolDeps, type Pipeline } from './pipeline.js';
@@ -24,10 +25,9 @@ type BatchItem = {
   message?: string;
 };
 
-function boundedOutput(output: string, literalSecrets: string[]): string {
+function boundedOutput(output: string, literalSecrets: string[], maxBytes = MAX_ITEM_OUTPUT): string {
   const clean = redactText(output, { entropyScan: true, literalSecrets });
-  return clean.length <= MAX_ITEM_OUTPUT
-    ? clean : clean.slice(0, MAX_ITEM_OUTPUT) + '\n[output truncated]';
+  return limitUtf8(clean, maxBytes, '\n[output truncated]');
 }
 
 /** Each entry is an independent request to the audited read-only execution pipeline. */
@@ -88,16 +88,17 @@ export function registerReadCommandsBatch(
               });
               const sudoPassword = rt.conn.getSudoPassword?.();
               const secrets = sudoPassword ? [sudoPassword] : [];
+              const maxBytes = Math.min(MAX_ITEM_OUTPUT, rt.conn.profile.maxOutputBytes);
               item = {
                 index, status: 'completed', ...exitStatus(audited, rt.command, true),
-                stdout: boundedOutput(audited.stdout, secrets),
-                stderr: boundedOutput(audited.stderr, secrets),
+                stdout: boundedOutput(audited.stdout, secrets, maxBytes),
+                stderr: boundedOutput(audited.stderr, secrets, maxBytes),
               };
               return { audited, output: { content: [] } };
             });
             if (item) items.push(item);
           } catch (error) {
-            const message = boundedOutput(error instanceof Error ? error.message : String(error), []).slice(0, 500);
+            const message = boundedOutput(error instanceof Error ? error.message : String(error), [], 500);
             const status = signal.aborted ? 'cancelled' : error instanceof PolicyRefusedError ? 'refused' : 'failed';
             items.push({
               index, status, message,

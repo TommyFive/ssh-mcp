@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { permitsIcmpHealthProbe } from '../../../src/policy/icmp-health.js';
 import { makeProfile } from '../../fixtures/profile.js';
-import { createHarness, type Harness } from './harness.js';
+import { createHarness, textOf, type Harness } from './harness.js';
 
 const scoped = '203.0.113.17'; // RFC 5737, executed only against a mock.
 let harness: Harness;
@@ -74,4 +74,21 @@ describe('Viewer network scope', () => {
     result = await harness.client.callTool({ name: 'read-command', arguments: { command: 'dig example.test' } });
     expect(result.isError).toBeFalsy();
   });
+});
+
+it('caps both displayed ICMP streams in bytes after redaction', async () => {
+  harness = await createHarness({
+    role: 'viewer', readOnly: true, viewer2Packs: ['icmp'], viewer2ProbeTargets: [scoped],
+  });
+  harness.setExecResult({ stdout: '🙂'.repeat(1500), stderr: '界'.repeat(1600) });
+  const result = await harness.client.callTool({
+    name: 'check-icmp-health', arguments: { profile: 'viewer', target: scoped },
+  });
+  const streams = textOf(result).split('\n\n[stderr]\n');
+  expect(streams).toHaveLength(2);
+  for (const stream of streams) {
+    expect(Buffer.byteLength(stream)).toBeLessThanOrEqual(2048);
+    expect(stream).toContain('[output truncated]');
+    expect(Buffer.from(stream).toString()).toBe(stream);
+  }
 });

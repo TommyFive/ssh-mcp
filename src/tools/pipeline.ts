@@ -506,7 +506,11 @@ export function createPipeline({ server, registry, policy, audit }: ToolDeps) {
       const sudoPassword = rt.conn.getSudoPassword?.();
       const literalSecrets = sudoPassword ? [sudoPassword] : undefined;
       return { audited, output: {
-        ...commandOutput(audited, { literalSecrets }),
+        ...commandOutput(audited, {
+          literalSecrets,
+          maxOutputBytes: opts.maxOutputBytes === undefined
+            ? undefined : Math.min(opts.maxOutputBytes, rt.conn.profile.maxOutputBytes),
+        }),
         structuredContent: exitStatus(audited, rt.command, opts.readOnly === true),
       } };
     };

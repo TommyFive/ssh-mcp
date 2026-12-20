@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type { OutputTruncation } from '../types.js';
 
 /**
@@ -61,4 +62,64 @@ function tailWindow(value: string, maxChars: number): string {
   const code = value.charCodeAt(cut);
   const lowSurrogate = code >= 0xdc00 && code <= 0xdfff;
   return value.slice(lowSurrogate ? cut + 1 : cut);
+}
+
+/** Enforce the byte budget after redaction, including any truncation notice. */
+export function limitUtf8(value: string, maxBytes: number, notice = ''): string {
+  if (Buffer.byteLength(value) <= maxBytes) return value;
+  const suffix = Buffer.byteLength(notice) <= maxBytes ? notice : '';
+  const output = Buffer.alloc(maxBytes - Buffer.byteLength(suffix));
+  // Buffer.write never writes a partial multibyte character.
+  const length = output.write(value);
+  return output.toString('utf8', 0, length) + suffix;
+}
+
+/**
+ * Explicit per-tool limits are byte limits. Retain only the requested window,
+ * including across partial UTF-8 sequences, without retaining the backing
+ * allocation of a large SSH packet. Profile-only limits continue to use the
+ * historical appendCapped / finalizeCapped behavior above.
+ */
+export class ByteWindow {
+  private readonly bytes: Buffer;
+  private used = 0;
+  private startsLine = true;
+
+  constructor(maxBytes: number, private readonly mode: OutputTruncation) {
+    this.bytes = Buffer.alloc(maxBytes);
+  }
+
+  append(data: Buffer): void {
+    const cap = this.bytes.length;
+    if (!cap) return;
+    if (this.mode === 'head') {
+      this.used += data.copy(this.bytes, this.used);
+      return;
+    }
+    const drop = this.used + data.length - cap;
+    if (drop > 0) {
+      this.startsLine = (drop <= this.used ? this.bytes[drop - 1] : data[drop - this.used - 1]) === 10;
+      if (drop >= this.used) {
+        data.copy(this.bytes, 0, data.length - cap);
+        this.used = cap;
+        return;
+      }
+      this.bytes.copyWithin(0, drop, this.used);
+      this.used -= drop;
+    }
+    this.used += data.copy(this.bytes, this.used);
+  }
+
+  text(): string {
+    const data = this.bytes.subarray(0, this.used);
+    let start = 0;
+    if (!this.startsLine) {
+      const lineBreak = data.indexOf(10);
+      if (lineBreak !== -1 && lineBreak + 1 < data.length) start = lineBreak + 1;
+      while (start < data.length && (data[start] & 0xc0) === 0x80) start++;
+    }
+    // Do not flush an incomplete final character. Malformed input may expand
+    // to replacement characters, so also bound the encoded display value.
+    return limitUtf8(new StringDecoder('utf8').write(data.subarray(start)), this.bytes.length);
+  }
 }

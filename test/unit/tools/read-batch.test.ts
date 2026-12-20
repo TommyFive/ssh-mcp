@@ -71,3 +71,17 @@ describe('read-commands-batch', () => {
     expect(h.approvalPrompts()).toBe(0);
   });
 });
+
+it('counts UTF-8 bytes including the notice in each displayed batch stream', async () => {
+  h = await createHarness({ role: 'viewer', readOnly: true });
+  h.setExecResult({ stdout: '🙂'.repeat(2000), stderr: '界'.repeat(2000) });
+  const result = await h.client.callTool({
+    name: 'read-commands-batch', arguments: { commands: [['uname', '-s']] },
+  });
+  const { items: [item] } = result.structuredContent as { items: Array<{ stdout: string; stderr: string }> };
+  for (const stream of [item.stdout, item.stderr]) {
+    expect(Buffer.byteLength(stream)).toBeLessThanOrEqual(4096);
+    expect(stream).toContain('[output truncated]');
+    expect(Buffer.from(stream).toString()).toBe(stream);
+  }
+});
