@@ -22,7 +22,7 @@ still run first.
 
 ## Global Constraints
 
-- Work only in `/Users/tufantunc/Desktop/Projects/Personal/ssh-mcp-ghsa-mwmj-jr2h-q546`, branch `advisory-fix-1`. Nothing reaches the public repository before GHSA-mwmj-jr2h-q546 is published.
+- Work only in `$HOME/Desktop/Projects/Personal/ssh-mcp-ghsa-mwmj-jr2h-q546`, branch `advisory-fix-1`. Nothing reaches the public repository before GHSA-mwmj-jr2h-q546 is published.
 - The change may only move a class from `read-only` to `safe`. No other class may change, in either direction.
 - `DISQUALIFYING_ARGS`, `operandsAreData`, the carrier scan and `READ_ONLY_SYNTHETIC` keep their current behaviour.
 - A test is accepted only after its production line has been deleted and the test has been measured failing.

@@ -53,6 +53,9 @@ jobs:
           npm test -- \
             test/unit/policy/profile-recommendation.test.ts \
             test/unit/policy/passive-diagnostics.test.ts \
+            test/unit/tools/profile-advice.test.ts \
+            test/unit/ssh/exec-output-truncation.test.ts \
+            test/e2e/authorization-replay.e2e.test.ts \
             test/unit/tools/command-status.test.ts \
             test/unit/tools/icmp-health.test.ts \
             test/unit/tools/read-batch.test.ts \

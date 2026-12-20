@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in worktree `/Users/tufantunc/Desktop/Projects/Personal/ssh-mcp/.claude/worktrees/issue-230`, branch `worktree-issue-230-denylist-remote-path`. `node_modules` there is an untracked symlink: never `git add` it.
+- Work in worktree `$HOME/Desktop/Projects/Personal/ssh-mcp/.claude/worktrees/issue-230`, branch `worktree-issue-230-denylist-remote-path`. `node_modules` there is an untracked symlink: never `git add` it.
 - Scope is the operator `[policy].denylist`. In `findDenyMatch`, only the operator-pattern loop changes; the block above it stays byte for byte.
 - Every test is written first and seen to fail for the stated reason; a test counts only once it fails with its production line removed (mutation check on a backup copy, then restore). No wall-clock waits.
 - Unit tests run with `npx cross-env SSH_MCP_DISABLE_MAIN=1 npx vitest --run <file>`. Typecheck: `npm run typecheck`. Full suite: `COMPOSE_PROJECT_NAME=ssh-mcp npm test` (needs Docker; the integration servers must be up). E2E: `npm run build && npx vitest --run test/e2e`.

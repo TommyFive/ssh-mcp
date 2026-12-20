@@ -395,7 +395,7 @@ jobs:
       - name: Reject operator-specific public documentation
         shell: bash
         run: |
-          if git grep -nEi '(/Users/rentamac|mac-mini-admin|new-mac-mini|photonicat|salty[[:space:]]+vps|com\\.openai\\.tunnel-client\\.ssh-mcp)' -- README.md docs scripts; then
+          if git grep -qiE '(/Users/[[:alnum:]_-]{2,}/|[a-z0-9-]+-(mini|air)(-admin)?([[:space:]]|$|[^[:alnum:]])|[.]ts[.]net|[.]tunnel-client[.]|[[:alnum:]_-]+[[:space:]]+vps)' -- README.md docs scripts documentation; then
             echo "::error::Operator-specific infrastructure details must not be published."
             exit 1
           fi
