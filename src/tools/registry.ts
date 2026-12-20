@@ -8,6 +8,7 @@ import { registerCommandTools } from './command-tools.js';
 import { registerFileTools } from './file-tools.js';
 import { registerTransferTools } from './transfer-tools.js';
 import { registerConfigTools } from './config-tools.js';
+import { registerIcmpHealthTool } from './icmp-health-tool.js';
 import { registerReadCommandsBatch } from './viewer2-batch-tool.js';
 
 // Re-exported so existing importers keep a single entry point for the tool layer.
@@ -42,6 +43,7 @@ export function registerTools(
   registerCommandTools(deps, pipeline);
   registerFileTools(deps, pipeline);
   registerReadCommandsBatch(deps, pipeline);
+  registerIcmpHealthTool(deps, pipeline);
   registerTransferTools(deps, pipeline);
   // Not given the pipeline: a reload runs no remote command, so it is neither
   // policy-gated nor quota-counted. The reloader writes its own audit record.

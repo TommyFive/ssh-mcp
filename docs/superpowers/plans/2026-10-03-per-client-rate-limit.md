@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work only in the worktree `/Users/tufantunc/Desktop/Projects/Personal/ssh-mcp/.claude/worktrees/issue-187-auth-failure-budget`.
+- Work only in the worktree `$HOME/Desktop/Projects/Personal/ssh-mcp/.claude/worktrees/issue-187-auth-failure-budget`.
 - Call git as **`/usr/bin/git`**. A user hook rewrites bare `git` into `rtk git`, and the worktree guard refuses that. Keep shell commands plain and separate (no `cd … &&` chains, no `rm -rf` combined with other commands). The guard refuses compound commands it cannot verify.
 - `MAX_TRACKED_CLIENTS` stays `1024`. `REFILL_INTERVAL_MS` stays `60_000`. `DEFAULT_AUTH_FAILURE_LIMIT` stays `10`.
 - The `Retry-After` header is `Math.ceil(retryAfterMs / 1000)`, and `retryAfterMs` is never below `1000` and never above `REFILL_INTERVAL_MS / maxTokens`. With `maxTokens > 60` those two bounds cross — one token then takes under a second — and the floor wins: the wait reads `1000` and `Retry-After` is `1`, never `0`.

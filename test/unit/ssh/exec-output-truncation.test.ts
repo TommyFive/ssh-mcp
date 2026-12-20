@@ -11,8 +11,8 @@ import { makeProfile } from '../../fixtures/profile.js';
  * the final trim.
  */
 
-let stdoutChunks: string[];
-let stderrChunks: string[];
+let stdoutChunks: (string | Buffer)[];
+let stderrChunks: (string | Buffer)[];
 
 beforeEach(() => {
   stdoutChunks = [];
@@ -31,8 +31,8 @@ beforeEach(() => {
         // `exec()` attaches its listeners in the promise continuation, so the
         // data has to arrive on a later tick than the callback.
         setTimeout(() => {
-          for (const chunk of stdoutChunks) channel.emit('data', Buffer.from(chunk));
-          for (const chunk of stderrChunks) channel.stderr.emit('data', Buffer.from(chunk));
+          for (const chunk of stdoutChunks) channel.emit('data', typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+          for (const chunk of stderrChunks) channel.stderr.emit('data', typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
           channel.emit('close', 0, null);
         }, 1);
       }
@@ -101,5 +101,33 @@ describe('exec() applies the configured truncation to both streams', () => {
       onProgress: (bytes) => reported.push(bytes),
     });
     expect(reported).toEqual([4, 8, 12, 14]);
+  });
+});
+
+describe('explicit SSH tool byte budgets', () => {
+  it('caps each stream on the first oversized chunk and ignores later head data', async () => {
+    stdoutChunks = ['x'.repeat(100_000), 'after'];
+    stderrChunks = ['🙂'.repeat(100_000)];
+    const connection = await connect({ outputTruncation: 'head', maxOutputBytes: 4096 });
+    const result = await connection.exec('uname', { maxOutputBytes: 2048 });
+    expect(result.stdout).toBe('x'.repeat(2048));
+    expect(result.stderr).toBe('🙂'.repeat(512));
+  });
+
+  it('joins split UTF-8 input before decoding and respects the smaller profile budget', async () => {
+    const bytes = Buffer.from('🙂🙂');
+    stdoutChunks = [bytes.subarray(0, 2), bytes.subarray(2)];
+    stderrChunks = ['ééé'];
+    const result = await (await connect({ outputTruncation: 'head' })).exec('uname', { maxOutputBytes: 8 });
+    expect(result.stdout).toBe('🙂');
+    expect(result.stderr).toBe('éé');
+  });
+
+  it('starts the tail at a character or line boundary', async () => {
+    stdoutChunks = ['🙂'.repeat(2000), 'a'];
+    stderrChunks = ['earlier', 'a\nbc'];
+    const result = await (await connect({ outputTruncation: 'tail' })).exec('uname', { maxOutputBytes: 4 });
+    expect(result.stdout).toBe('a');
+    expect(result.stderr).toBe('bc');
   });
 });

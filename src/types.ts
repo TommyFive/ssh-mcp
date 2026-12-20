@@ -183,6 +183,7 @@ export interface ExecOpts {
   tty?: boolean;
   stdin?: string;
   timeoutMs?: number;
+  maxOutputBytes?: number;
   onProgress?: (bytesReceived: number, recentOutput: string) => void;
   abortSignal?: AbortSignal;
 }

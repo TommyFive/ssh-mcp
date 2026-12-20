@@ -2,20 +2,20 @@
 
 > Written 2026-08-24 against spec revision [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
 > and the [roadmap](https://modelcontextprotocol.io/development/roadmap) as of 2026-08-22.
-> Nothing in this document is actionable as code today — see [Why there is nothing to upgrade](#why-there-is-nothing-to-upgrade).
-> Its purpose is that the day the SDK catches up, we are not rediscovering this list.
+>
+> **Fork update.** The [lockfile](../package-lock.json) pins
+> `@modelcontextprotocol/sdk@1.32.2`. The investigation below used 1.30.0.
+> Repeat [the checks](#re-checking-this-document) and transport tests with
+> the pinned SDK before using the historical conclusions for a migration.
 
-## Why there is nothing to upgrade
+## August 2026 baseline
 
-| | |
+| Item | Value at the time of review |
 |---|---|
-| Current spec revision | **2026-07-28** |
+| Spec revision | **2026-07-28** |
 | Installed SDK | `@modelcontextprotocol/sdk@1.30.0` |
-| Newest published SDK | **1.30.0** — the only dist-tag, no prerelease |
+| Newest published SDK at review | **1.30.0** |
 | That SDK's newest protocol | `LATEST_PROTOCOL_VERSION = '2025-11-25'` (default negotiated: `2025-03-26`) |
-
-The TypeScript SDK was published **2026-07-27**, one day before the spec revision, and has not
-caught up. We are already on the newest release; the gap is upstream.
 
 How far upstream, measured against `node_modules/@modelcontextprotocol/sdk/dist/esm/`:
 

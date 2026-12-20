@@ -38,6 +38,7 @@ export interface Harness {
   auditRecords: any[];
   /** What the stubbed exec returns; override per test. */
   setExecResult(result: Partial<CommandResult>): void;
+  holdExecUntil(released: Promise<void>): void;
   /** Whether the client approves elicitation prompts. */
   setApproval(approve: boolean): void;
   /** How many times the client was actually prompted. */
@@ -68,6 +69,7 @@ export async function createHarness(
   let closeOutcome: CloseOutcome = 'closed';
   let approvalPrompts = 0;
   let execResult: Partial<CommandResult> = {};
+  let released: Promise<void> | undefined;
 
   const makeResult = (command: string): CommandResult => ({
     stdout: `stdout for ${command}`,
@@ -84,6 +86,7 @@ export async function createHarness(
     profile,
     async exec(command: string, opts: any = {}) {
       execCalls.push({ command, stdin: opts.stdin });
+      await released;
       return makeResult(command);
     },
     getSudoPassword: () => 'sudo-secret',
@@ -153,6 +156,7 @@ export async function createHarness(
     execCalls,
     openSessionCalls,
     auditRecords,
+    holdExecUntil: (pending) => { released = pending; },
     setExecResult(result) { execResult = result; },
     setApproval(value) { approve = value; },
     setCloseOutcome(outcome) { closeOutcome = outcome; },

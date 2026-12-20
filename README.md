@@ -1,4 +1,7 @@
-# SSH MCP Server v2
+# SSH MCP Server v2 · downstream fork
+
+> The badges below track upstream. For this fork, check the Actions runs for the
+> exact Git commit and follow the [operator guide](documentation/authorization/README.md).
 
 [![NPM Version](https://img.shields.io/npm/v/ssh-mcp)](https://www.npmjs.com/package/ssh-mcp)
 [![Downloads](https://img.shields.io/npm/dm/ssh-mcp)](https://www.npmjs.com/package/ssh-mcp)
@@ -15,25 +18,44 @@
 
 ---
 
-## Downstream opt-in security extensions
+## Downstream authorization and diagnostics
 
-This fork additionally supports literal-command diagnostic packs, independently
-audited batch reads, and optional scoped Admin SFTP uploads with short-lived
-out-of-band authorizations. These integrations are **disabled by default**.
-They do not authenticate ChatGPT UI approval; authorization is enforced by the
-server and remains subject to upstream's mandatory denial rules.
+Use `recommend-command-profile` before a new command, then explicitly select
+the recommended tool and profile. It evaluates local rules without connecting
+or authorizing execution. Never retry with elevated privileges on failure.
 
-See [Fork extension design and security contract](docs/fork-extensions.md).
-Do not commit operator-specific host inventories, production configuration,
-deployment notes, SSH fingerprints, or private keys.
+The server registers batch reads and ICMP checks for discovery. Each batch
+entry must pass read-only policy. Additional diagnostic packs, ICMP targets
+and scoped Admin SFTP writes require explicit configuration. See the
+[fork security contract](docs/fork-extensions.md) and
+[authorization guide](documentation/authorization/README.md).
+
+Keep inventories, configuration, keys, fingerprints, audit data and deployment
+records outside the repository.
 
 ## Quick Start
 
-### 1. Install
+### 1. Build the fork
+
+Use a clean checkout of the reviewed fork commit in a dedicated build
+directory. Verify the commit against the intended release and check its CI.
+Use Node.js 24 with the committed lockfile.
 
 ```bash
-npm install -g ssh-mcp
+npm ci
+npm run typecheck
+npm run test:unit
 ```
+
+The package's `prepare` script builds `build/index.js` during a normal
+`npm ci`. If lifecycle scripts are disabled, review the dependencies and
+run `npm run build` explicitly before testing. Keep production releases in
+separate versioned directories. Running `npm ci` in the live directory can
+replace dependencies while the service is running.
+
+The registry package `ssh-mcp` is upstream. Global npm installs and
+`npx ssh-mcp` can select a different executable and omit the fork's tools.
+Do not update a managed fork installation with those commands.
 
 ### 2. Configure
 
@@ -135,9 +157,13 @@ export SSH_AUTH_SOCK="$SSH_AUTH_SOCK"           # already set if agent running
 
 ### 4. Connect from your MCP client
 
+Replace the example paths with absolute paths to the reviewed runtime and
+release. Use an SSH agent or OS keychain for credentials. The bare `ssh-mcp`
+command elsewhere in this document assumes you have verified its target.
+
 **Claude Code:**
 ```bash
-claude mcp add --transport stdio ssh-mcp -- ssh-mcp
+claude mcp add --transport stdio ssh-mcp -- /path/to/node /path/to/release/build/index.js
 ```
 
 **Claude Desktop / Cursor / Windsurf:**
@@ -145,10 +171,8 @@ claude mcp add --transport stdio ssh-mcp -- ssh-mcp
 {
   "mcpServers": {
     "ssh-mcp": {
-      "command": "ssh-mcp",
-      "env": {
-        "SSH_MCP_PASSWORD": "your-password"
-      }
+      "command": "/path/to/node",
+      "args": ["/path/to/release/build/index.js"]
     }
   }
 }
@@ -158,7 +182,7 @@ claude mcp add --transport stdio ssh-mcp -- ssh-mcp
 
 ---
 
-## Tools (16)
+## Tools (18)
 
 | Tool | Purpose | readOnly | destructive |
 |------|---------|:--------:|:----------:|
@@ -167,6 +191,8 @@ claude mcp add --transport stdio ssh-mcp -- ssh-mcp
 | `open-session` | Create a named interactive (stateful) or background session (`ttlMs` sets that session's idle timeout: it may shorten the profile's, and lengthen it only up to `sessionBackgroundMaxMs` for a background session (the profile's own when that is `0`); `0` = never idle-expire is the profile's to set, not the call's) | — | ✅ |
 | `close-session` | Close a session. A background session's command is signalled (INT/TERM/KILL) before its channel is dropped | — | ✅ |
 | `read-session-output` | Read output from background sessions (e.g., `tail -f`) | ✅ | — |
+| `recommend-command-profile` | Find the lowest eligible Viewer or Admin profile in the same SSH context | ✅ | — |
+| `check-icmp-health` | Request one rate-limited IPv4 ping to an explicitly allowed target | ✅ | — |
 | `read-command` | Execute allowlisted read-only commands (`ls`, `cat`, `grep`, ...) | ✅ | — |
 | `read-commands-batch` | Independently audit and execute at most 16 literal read-only commands | ✅ | — |
 | `run-command` | Execute arbitrary commands (destructive/privileged need approval, unless `approvalPolicy = "auto"`) | — | ✅ |
@@ -912,7 +938,11 @@ See [SECURITY.md](./SECURITY.md) for the full threat model, vulnerability report
 
 ### Supply chain
 
-Releases carry signed attestations, published through [Sigstore](https://www.sigstore.dev/)
+The following attestations cover upstream releases. A local fork build
+requires its own verification against the reviewed commit and lockfile.
+See [release checks](documentation/authorization/README.md#staging-deployment-and-rollback).
+
+Upstream releases carry signed attestations, published through [Sigstore](https://www.sigstore.dev/)
 and recorded in its public transparency log. They live in **two different stores**, which is
 what decides how each is verified:
 

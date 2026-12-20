@@ -1,8 +1,15 @@
-# SSH MCP v2 — Remaining Work / TODO
+# SSH MCP v2 roadmap archive
 
-> Updated: 2026-08-08. Backlog kapandı — kalan iki madde bilinçli olarak v2.1'e ertelendi.
+This page preserves upstream planning notes from August 2026. Its issue
+numbers, test counts and milestones describe the original project at that time.
+For current fork work see the [authorization guide](../documentation/authorization/README.md).
 
----
+## Configuration reload is implemented
+
+The [configuration loader](../src/config/reload.ts) supports live changes.
+The [stdio tests](../test/e2e/config-reload.e2e.test.ts) cover the MCP
+`reload-config` tool and SIGHUP. See [Reloading](../README.md#reloading)
+for supported changes and restart requirements.
 
 ## Tamamlanan (15 madde)
 
@@ -37,32 +44,10 @@
 
 ---
 
-## Kalan (2 madde — v2.1)
+## Deferred upstream proposal
 
-#### P2-G: WebUI (Approval Queue + Audit Viewer)
-- **Açıklama:** HTTP server + minimal SPA — connection status, live approval queue, audit log viewer
-- **Efor:** ~500+ satır, yeni dependency, ayrı bir sub-project gibi
-- **Durum:** v2.1/v2.2'ye ertelendi. Açık PR'lar: #60, #61, #62, #63
+The WebUI approval queue and audit viewer were deferred in the original
+roadmap. The fork does not depend on a WebUI to reload configuration.
 
-#### PR #64: Config Hot-Reload
-- **Açıklama:** TOML config değişikliklerini yeniden başlatmadan uygula
-- **Not:** `SessionManager` ve `CommandQuota` artık profili **çağrı anında** okuyor (constructor'da snapshot almıyor), yani hot-reload için gereken şekil hazır
-- **Durum:** v2.1'e ertelendi
-
----
-
-## Güncel İstatistik
-
-| Kategori | Toplam | Tamamlandı | İptal | Kalan |
-|----------|:------:|:----------:|:-----:|:-----:|
-| P0 Security | 10 | 10 | 0 | 0 |
-| P1 Core Features | 7 | 6 | 1 | 0 |
-| P2 Hardening | 14 | 9 | 5 | 1 (WebUI) |
-| Session Arch | 7 | 7 | 0 | 0 |
-| Dead Code (WD) | 4 | 4 | 0 | 0 |
-| **Toplam** | **42** | **36** | **6** | **1** |
-
-**270 test, 33 test dosyası, 25 kaynak dosyası.**
-
-> Yayın durumu için `docs/v2-release-readiness-report.md`'ye bakın. 2.0.0 etiketi
-> öncesi kalan tek gerçek koşul, o rapordaki §5 manuel doğrulama turu.
+See the [historical readiness report](v2-release-readiness-report.md) for
+the original release criteria.

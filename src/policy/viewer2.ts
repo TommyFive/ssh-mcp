@@ -86,6 +86,7 @@ export function isSafeProbeTarget(target: string): boolean {
   const family = isIP(target);
   if (family === 0) return false;
   const s = target.toLowerCase();
+  if (s === '100.100.100.200' || s === '168.63.129.16') return false;
   if (family === 4) {
     const [a, b] = s.split('.').map(Number);
     return a !== 0 && a !== 127 && a < 224 && !(a === 169 && b === 254);
@@ -97,7 +98,7 @@ export function isSafeProbeTarget(target: string): boolean {
   catch { return false; }
   // Mapped IPv4 can conceal blocked IPv4 destinations, e.g. metadata IPs.
   if (ip.includes('ffff:')) return false;
-  return ip !== '::' && ip !== '::1' && !/^fe[89ab]/.test(ip) && !ip.startsWith('ff');
+  return ip !== '::' && ip !== '::1' && ip !== 'fd00:ec2::254' && !/^fe[89ab]/.test(ip) && !ip.startsWith('ff');
 }
 
 /** No shell composition and no new active probe authorization without an

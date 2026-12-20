@@ -1,3 +1,5 @@
+import { isPassiveDiagnostic } from './passive-diagnostics.js';
+import { icmpHealthCommand, permitsIcmpHealthProbe } from './icmp-health.js';
 import type {
   CommandClass,
   ParsedCommand,
@@ -42,6 +44,10 @@ export interface PolicyRules {
  * fail-open cheaper to reach, higher makes an outage slower to notice.
  */
 const DEFAULT_OPA_TIMEOUT_MS = 10_000;
+
+const TARGET_SELECTING_NETWORK_COMMANDS = new Set([
+  'dig', 'host', 'nslookup', 'ping', 'ping6', 'traceroute', 'traceroute6',
+]);
 
 /** Tiers, most restrictive first. Unknown/unset tiers resolve to the first. */
 export const HOST_GROUPS = ['prod', 'staging', 'dev'] as const;
@@ -261,6 +267,8 @@ export function resolvePolicyRules(
  */
 export interface PolicyResource {
   remotePath?: string;
+  /** Target supplied exclusively by the dedicated ICMP MCP handler. */
+  icmpHealthTarget?: string;
   /**
    * The call writes its remote path. Set by the SFTP upload tools, left unset by the
    * read tools: the never-allowed write paths are refused for a declared write and
@@ -348,11 +356,17 @@ export class PolicyEngine {
     resource: PolicyResource = {},
   ): PolicyEvaluation {
     const parsed = classifyCommand(command);
+    const target = resource.icmpHealthTarget;
+    const scopedIcmp = target !== undefined && command === icmpHealthCommand(target)
+      && permitsIcmpHealthProbe(profile, target);
     // Promote ONLY an upstream 'safe' result for a strictly literal, opt-in
     // diagnostic matcher. Never downgrade destructive/privileged classifications.
     // Upstream built-in denials and remote write-path restrictions still govern.
+    const passiveDiagnostic = (parsed.class === 'safe' || parsed.class === 'read-only')
+      && isPassiveDiagnostic(command, profile);
+    const viewerPackMatch = isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? []);
     if (parsed.class === 'safe' && (
-        isViewer2ReadOnly(command, profile.viewer2Packs ?? [], profile.viewer2ProbeTargets ?? [])
+        scopedIcmp || passiveDiagnostic || viewerPackMatch
         || isExtensionReadOnly(command, profile.readOnlyExtensions ?? [])
     )) {
       parsed.class = 'read-only';
@@ -365,7 +379,7 @@ export class PolicyEngine {
     // destructive, privileged, or upstream-rejected commands.
     const legacyOptIn = (profile.readOnlyExtensions?.length ?? 0) > 0 ||
       (profile.viewer2Packs?.length ?? 0) > 0;
-    if (legacyOptIn && parsed.class === 'read-only' &&
+    if (legacyOptIn && !scopedIcmp && !passiveDiagnostic && parsed.class === 'read-only' &&
         !isLegacyV211ReadOnly(command, profile)) {
       parsed.class = 'safe';
     }
@@ -393,6 +407,22 @@ export class PolicyEngine {
         ruleId: 'denylist',
         reason: denied,
         readOnlyRejection,
+      };
+    }
+
+    if (target !== undefined && !scopedIcmp) {
+      return {
+        decision: 'deny', commandClass: parsed.class, binary: parsed.binary,
+        ruleId: 'health-scope', reason: 'Target is outside the configured ICMP health scope.',
+      };
+    }
+
+    const networkBinary = parsed.binary.toLowerCase().split(/[/\\]/).pop()?.replace(/\.exe$/, '') ?? '';
+    if ((profile.role === 'viewer' || profile.readOnly) && TARGET_SELECTING_NETWORK_COMMANDS.has(networkBinary)
+        && !scopedIcmp && !(networkBinary === 'ping' && viewerPackMatch)) {
+      return {
+        decision: 'deny', commandClass: parsed.class, binary: parsed.binary,
+        ruleId: 'health-scope', reason: 'Viewer active diagnostics require a supported check with an authorized destination.',
       };
     }
 
@@ -496,6 +526,7 @@ export class PolicyEngine {
           binary: parsed.binary,
           host: profile.host,
           remotePath,
+          icmpHealthTarget: resource.icmpHealthTarget,
           remoteWrite: resource.remoteWrite || undefined,
           remotePathNormalized: remotePath === undefined ? undefined : normalizeRemotePath(remotePath),
           remotePathWindows: remotePath === undefined ? undefined : normalizeRemotePathForWindows(remotePath),
