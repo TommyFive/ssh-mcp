@@ -1,0 +1,59 @@
+name: Reviewed Mac checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'TommyFive/ssh-mcp' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify platform, whitespace and Git history
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -sm)" == "Darwin arm64" ]]
+          git diff --check HEAD^ HEAD
+          umask 077
+          scanner="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")"
+          trap 'rm -f "$scanner/archive" "$scanner/gitleaks" && rmdir "$scanner"' EXIT
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --retry 2 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz \
+            -o "$scanner/archive"
+          echo "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  $scanner/archive" | shasum -a 256 -c -
+          tar -xzf "$scanner/archive" -C "$scanner" gitleaks
+          if ! "$scanner/gitleaks" git --redact=100 --no-banner --log-opts="--all" . >/dev/null 2>&1; then
+            echo "::error::Secret scan failed. Review findings privately."
+            exit 1
+          fi
+      - name: Verify locked dependencies
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm audit --audit-level=high
+      - run: npm run build
+      - run: npm run typecheck
+      - name: Check authorization and MCP discovery without SSH targets
+        run: |
+          npm test -- \
+            test/unit/policy/profile-recommendation.test.ts \
+            test/unit/policy/passive-diagnostics.test.ts \
+            test/unit/tools/command-status.test.ts \
+            test/unit/tools/icmp-health.test.ts \
+            test/unit/tools/read-batch.test.ts \
+            test/e2e/introspection.e2e.test.ts
