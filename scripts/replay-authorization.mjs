@@ -14,6 +14,24 @@ if (!auditFile || !configFile || !baselineBuild) {
 
 const candidateBuild = fileURLToPath(new URL('../build', import.meta.url));
 
+// Optional half-open interval. Match the UTC timestamp format emitted by the audit store.
+function utc(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) return NaN;
+  const time = Date.parse(value);
+  const canonical = value.includes('.') ? value : value.slice(0, -1) + '.000Z';
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== canonical) return NaN;
+  return time;
+}
+const from = process.env.REPLAY_FROM_UTC;
+const until = process.env.REPLAY_UNTIL_UTC;
+const start = from === undefined ? -Infinity : utc(from);
+const end = until === undefined ? Infinity : utc(until);
+const filtered = from !== undefined || until !== undefined;
+if (!(start < end)) {
+  console.error('Expected increasing UTC bounds REPLAY_FROM_UTC and REPLAY_UNTIL_UTC.');
+  process.exit(2);
+}
+
 async function openPolicy(build) {
   const load = (file) => import(pathToFileURL(join(resolve(build), file)).href);
   const { loadConfigWithDigest } = await load('config/loader.js');
@@ -23,6 +41,7 @@ async function openPolicy(build) {
   const policy = new PolicyEngine(resolvePolicyRules(config.profiles, config.policy));
   const evaluations = new Map();
   return {
+    policy,
     profiles: config.profiles,
     group: resolveProfileGroup,
     evaluate(command, profile) {
@@ -63,7 +82,7 @@ function options(runtime, source, command, ceiling, strict) {
     if (!ceiling.includes(role) || p.host !== source.host || p.user !== source.user || p.port !== source.port) return [];
     if (strict && (p.via !== source.via || p.workdir !== source.workdir
         || p.tty !== source.tty || p.trustedHostKey !== source.trustedHostKey
-        || runtime.group(p) !== runtime.group(source) || (role === 'admin' && p.user === 'root'))) return [];
+        || runtime.group(p) !== runtime.group(source) || (role === 'admin' && p.user.toLowerCase() === 'root'))) return [];
     const result = runtime.evaluate(command, p);
     if (role === 'viewer' && result.commandClass !== 'read-only') return [];
     if (role === 'admin' && result.commandClass === 'privileged') return [];
@@ -79,7 +98,34 @@ function increment(counts, key) {
 const [base, proposed] = await Promise.all([openPolicy(baselineBuild), openPolicy(candidateBuild)]);
 const profileByName = new Map(base.profiles.map((profile) => [profile.name, profile]));
 const candidateProfileByName = new Map(proposed.profiles.map((profile) => [profile.name, profile]));
+const { recommendCommandProfile, sameCommandContext } =
+  await import(pathToFileURL(join(candidateBuild, 'policy/profile-recommendation.js')).href);
+
+function roleTotals() {
+  return { allowed: 0, excluded: {}, comparable: 0, eligible: {}, needsApproval: {}, noLowerRole: 0 };
+}
+
+// Use the actual candidate planner. The broader legacy counters below include denials
+// and consider profiles independently, so they cannot serve as eligible fractions.
+function measure(summary, source, plain, ceiling) {
+  let advice;
+  try {
+    advice = recommendCommandProfile(proposed.policy, source, proposed.profiles, plain);
+  } catch {
+    increment(summary.excluded, 'planner-error');
+    return;
+  }
+  summary.comparable++;
+  if (advice.status !== 'candidate' || !ceiling.includes(advice.level)) {
+    summary.noLowerRole++;
+    return;
+  }
+  increment(advice.approvalRequiredByLocalPolicy ? summary.needsApproval : summary.eligible, advice.level);
+}
+
 const counts = {
+  window: { from: from ?? null, until: until ?? null, outside: 0, undated: 0 },
+  allowedByRole: { viewer: roleTotals(), admin: roleTotals(), privileged: roleTotals(), unknown: roleTotals() },
   rows: 0, roles: {}, profileCounts: {}, rootViewers: 0, autoApproval: {}, unreplayable: {},
   localPolicyTransitions: {}, localClassTransitions: {}, mandatoryDenialsPreserved: 0,
   mandatoryDenialsChanged: 0, lowerRoleSameIdentity: {}, strictLowerRole: {},
@@ -88,28 +134,44 @@ const counts = {
 for (const profile of base.profiles) {
   const role = level(profile);
   increment(counts.profileCounts, role);
-  if (role === 'viewer' && profile.user === 'root') counts.rootViewers++;
+  if (role === 'viewer' && profile.user.toLowerCase() === 'root') counts.rootViewers++;
   if (profile.approvalPolicy === 'auto') increment(counts.autoApproval, role);
 }
 const details = [];
 const lines = createInterface({ input: createReadStream(auditFile), crlfDelay: Infinity });
+let lineNumber = 0;
 for await (const line of lines) {
-  counts.rows++;
+  lineNumber++;
   let entry;
-  try { entry = JSON.parse(line); } catch { increment(counts.unreplayable, 'invalid-json'); continue; }
+  try { entry = JSON.parse(line); } catch {
+    if (filtered) counts.window.undated++;
+    else { counts.rows++; increment(counts.unreplayable, 'invalid-json'); }
+    continue;
+  }
+  if (filtered) {
+    const at = utc(entry?.timestamp);
+    if (!Number.isFinite(at)) { counts.window.undated++; continue; }
+    if (at < start || at >= end) { counts.window.outside++; continue; }
+  }
+  counts.rows++;
   const profile = profileByName.get(entry?.profile);
   const role = profile ? level(profile) : 'unknown';
   increment(counts.roles, role);
+  const candidate = candidateProfileByName.get(entry?.profile);
+  const summary = entry?.decision === 'allow' ? counts.allowedByRole[role] : undefined;
+  if (summary) summary.allowed++;
   const command = entry?.command;
   let external;
   if (!profile || role === 'unknown' || entry?.user !== profile.user) external = 'profile-or-identity';
+  else if (!candidate || level(candidate) !== role || !sameCommandContext(profile, candidate)) external = 'changed-profile';
   else if (typeof command !== 'string' || !command) external = 'missing-command';
   else if (/\[REDACTED[\]:]/i.test(command)) external = 'redacted';
   else if (/^(?:sftp|session):/.test(command)) external = 'synthetic-resource-or-session';
   else if (!['default', 'role-binding', 'approval-policy', 'denylist'].includes(entry.ruleId)) external = 'tool-context';
   if (external) {
+    if (summary) increment(summary.excluded, external);
     increment(counts.unreplayable, external);
-    if (detailsFile) details.push({ line: counts.rows, role, external });
+    if (detailsFile) details.push({ line: lineNumber, role, external });
     continue;
   }
 
@@ -126,6 +188,11 @@ for await (const line of lines) {
 
   const ceiling = role === 'privileged' ? ['viewer', 'admin'] : role === 'admin' ? ['viewer'] : [];
   const plain = base.plain(command);
+  if (summary) {
+    if (after.decision === 'deny') increment(summary.excluded, 'candidate-denied');
+    else if (ceiling.length) measure(summary, candidate, plain, ceiling);
+    else { summary.comparable++; summary.noLowerRole++; }
+  }
   const lower = {};
   if (ceiling.length) {
     for (const [label, runtime] of [['baseline', base], ['candidate', proposed]]) {
@@ -142,7 +209,7 @@ for await (const line of lines) {
     }
   }
   if (detailsFile) details.push({
-    line: counts.rows, role, binary: entry.binary, before: before.decision, after: after.decision,
+    line: lineNumber, role, binary: entry.binary, before: before.decision, after: after.decision,
     beforeClass: before.commandClass, afterClass: after.commandClass, lower,
   });
 }
