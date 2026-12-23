@@ -6,7 +6,7 @@ umask 077
 v=${1:?release identifier required}
 case "$v" in .*|*[!A-Za-z0-9._-]*) exit 2;; esac
 [ "$(id -u)" = 0 ] && [ "$(uname -m)" = aarch64 ] || exit 1
-for cmd in awk grep mktemp sha256sum tail hexdump cp mv mkdir ln find xargs chown chmod chgrp ssh-keygen dropbearkey openssl ss ip curl timeout ujail; do
+for cmd in awk grep mktemp sha256sum tail hexdump cp mv mkdir ln find xargs chown chmod chgrp ssh-keygen dropbearkey openssl ss ip curl timeout ujail ubus cat; do
     command -v "$cmd" >/dev/null || exit 1
 done
 [ -x /usr/sbin/dropbear ]
@@ -21,7 +21,7 @@ for applet in uptime id uname; do
 done
 help=$(/usr/sbin/dropbear -h 2>&1 || :)
 for flag in D G c j k w s; do
-    echo "$help" | grep "^-$flag " >/dev/null || exit 1
+    echo "$help" | grep -E "^[[:space:]]*-$flag[[:space:]]" >/dev/null || exit 1
 done
 m=/opt/ssh-mcp
 t=/opt/openai-tunnel

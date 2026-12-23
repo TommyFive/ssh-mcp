@@ -15,7 +15,8 @@ baseline() {
     ss -lnt | awk -v addr="$main" '$4 == addr ":22" {print $4}'
     for svc in wan-watchdog gre-backhaul-watchdog; do
         echo "$svc"
-        ubus call service list "{\"name\":\"$svc\"}" | awk '/"running"|"pid"/'
+        state=$(ubus call service list "{\"name\":\"$svc\"}" 2>/dev/null) || state=""
+        echo "$state" | awk '/"running"|"pid"/ {print} /"running":[[:space:]]*true/ {ok=1} END{if(!ok)print "running state unverified via ubus"}'
     done
     # Print only process IDs and names, never command lines or environment.
     for f in /proc/[0-9]*/comm; do
@@ -53,11 +54,29 @@ acceptance() {
         exec /opt/ssh-mcp/current/runtime/bin/node /opt/ssh-mcp/current/embedded/acceptance.mjs
     ' &
     test_pid=$!
-    while kill -0 "$test_pid" 2>/dev/null; do
-        awk 'FNR==1{target=0} /^Uid:/ {target=($2==791 || $2==792)} /^VmRSS:/ && target {print FILENAME, $2, "KiB"}' /proc/[0-9]*/status 2>/dev/null || :
-        head -n 1 /proc/loadavg
-        sleep 1
-    done
+    # Sample CPU time against aggregate CPU ticks, including all cores.
+    snapshots() {
+        for i in 1 2 3 4 5; do
+            awk '/^cpu / {sum=0; for(i=2;i<=9;i++)sum+=$i; printf "ticks %.0f\n", sum; exit}' /proc/stat
+            awk 'FNR==1{target=0} /^Uid:/ {target=($2==791 || $2==792)}
+                /^VmRSS:/ && target {
+                    path=FILENAME; sub(/status$/, "stat", path)
+                    if ((getline data < path)>0) {
+                        split(data,a," "); print "process", a[1], a[14]+a[15], $2
+                    }
+                    close(path)
+                }' /proc/[0-9]*/status 2>/dev/null || :
+            kill -0 "$test_pid" 2>/dev/null || break
+            sleep 1
+        done
+    }
+    snapshots | awk '$1=="ticks"{t=$2}
+        $1=="process"{
+            if (last[$2] && t>last[$2])
+                printf "PID %s CPU %.2f%% of total capacity, RSS %s KiB\n",$2,100*($3-used[$2])/(t-last[$2]),$4
+            else print "PID", $2, "RSS", $4, "KiB"
+            last[$2]=t; used[$2]=$3
+        }'
     wait "$test_pid"
 }
 acceptance
