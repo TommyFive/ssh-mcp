@@ -135,9 +135,24 @@ if (process.getuid() === 0) {
 if (!process.getuid() || !process.getgid()) process.exit(1);
 const { utils } = require('ssh2');
 const fs = require('node:fs');
-const { private: secret, public: pub } = utils.generateKeyPairSync('ed25519');
-const key = utils.parseKey(secret);
-if (!key.isPrivateKey() || !key.getPublicSSH().equals(utils.parseKey(pub).getPublicSSH())) process.exit(1);
+// ssh2 may reject its own serialized output. Never store or use an
+// unparseable pair. Recreate only transient, previously unused identities.
+function freshPair(utils) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const pair = utils.generateKeyPairSync('ed25519');
+    const key = utils.parseKey(pair.private);
+    const pub = utils.parseKey(pair.public);
+    if (key instanceof Error || pub instanceof Error) continue;
+    if (!key.isPrivateKey() || !key.getPublicSSH().equals(pub.getPublicSSH()))
+      throw new Error('SSH identity mismatch');
+    const message = Buffer.from('embedded identity validation');
+    if (pub.verify(message, key.sign(message)) !== true)
+      throw new Error('SSH identity validation failed');
+    return pair;
+  }
+  throw new Error('No usable SSH identity generated');
+}
+const { private: secret, public: pub } = freshPair(utils);
 fs.writeFileSync(3, secret);
 fs.writeFileSync(4, pub.trim() + '\n');
 JS
