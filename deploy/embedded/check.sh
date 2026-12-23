@@ -1,6 +1,9 @@
 #!/bin/sh
 # Local acceptance only. Only the existing local SSH listener may be probed.
 set -eu
+umask 077
+ulimit -c 0
+cd /
 base=/opt/ssh-mcp
 r=$base/current
 main=${1:?local IPv4 address required}
@@ -24,19 +27,46 @@ baseline() {
         case "$name" in *wan-watch*|*gre-backhaul*) echo "$f $name";; esac
     done
 }
+# A UID, GID and no_new_privs alone do not enable a jail in procd.
+# A root-private policy explicitly empties all five capability sets.
+work=$(mktemp -d /tmp/mcp-probe.XXXXXX)
+caps=$work/caps.json
+printf '%s\n' '{"bounding":[],"effective":[],"permitted":[],"inheritable":[],"ambient":[]}' > "$caps"
+run_probe() {
+    limit=$1
+    shift
+    timeout "$limit" ujail -C "$caps" -c -U sshmcp -G sshmcp -E -i -- /bin/ash -c '
+        set -eu
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        [ "$(id -u)" = 791 ] && [ "$(id -g)" = 791 ] || exit 1
+        grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+        for field in CapInh CapPrm CapEff CapBnd CapAmb; do
+            grep -Eq "^$field:[[:space:]]+0+$" /proc/self/status
+        done
+        export LD_LIBRARY_PATH=/opt/ssh-mcp/current/runtime/lib
+        exec /opt/ssh-mcp/current/runtime/bin/node "$@"
+    ' probe "$@"
+}
+echo 'Checking probe identity, capabilities and runtime before starting services'
+run_probe 15 --version
 before=$(baseline)
 printf '%s\n' "$before"
-trap 'sh "$r/embedded/rollback.sh"' EXIT
+started=viewer
+cleanup() {
+    if [ "$started" = viewer ]; then
+        /etc/init.d/mcp-viewer stop
+    else
+        sh "$r/embedded/rollback.sh"
+    fi
+}
+trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 /etc/init.d/mcp-viewer start
 sleep 2
 check_listener 2222
-dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | awk '/^ssh-ed25519 / {print $2}' | \
-timeout 25 ujail -c -U sshmcp -G sshmcp -E -i -- /bin/ash -c '
-    [ "$(id -u)" = 791 ] && [ "$(id -g)" = 791 ] || exit 1
-    export LD_LIBRARY_PATH=/opt/ssh-mcp/current/runtime/lib
-    exec /opt/ssh-mcp/current/runtime/bin/node /opt/ssh-mcp/current/embedded/probe.cjs "$1"
-' probe "$main"
+echo 'Checking restricted SSH and main listener rejection'
+dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | awk '/^ssh-ed25519 / {print $2}' | run_probe 25 "$r/embedded/probe.cjs" "$main"
+started=both
 /etc/init.d/ssh-mcp start
 for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
@@ -48,11 +78,7 @@ url=http://127.0.0.1:3000/
 code=$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' -d '{}' "$url")
 [ "$code" = 401 ]
 acceptance() {
-    timeout 45 ujail -c -U sshmcp -G sshmcp -E -i -- /bin/ash -c '
-        [ "$(id -u)" = 791 ] && [ "$(id -g)" = 791 ] || exit 1
-        export LD_LIBRARY_PATH=/opt/ssh-mcp/current/runtime/lib
-        exec /opt/ssh-mcp/current/runtime/bin/node /opt/ssh-mcp/current/embedded/acceptance.mjs
-    ' &
+    run_probe 45 "$r/embedded/acceptance.mjs" &
     test_pid=$!
     # Sample CPU time against aggregate CPU ticks, including all cores.
     snapshots() {
