@@ -13,8 +13,25 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const dir = await mkdtemp(join(tmpdir(), 'embedded-test-'));
-const host = ssh2.utils.generateKeyPairSync('ed25519');
-const user = ssh2.utils.generateKeyPairSync('ed25519');
+// ssh2 may reject its own serialized output. Never store or use an
+// unparseable pair. Recreate only transient, previously unused identities.
+function freshPair(utils) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const pair = utils.generateKeyPairSync('ed25519');
+    const key = utils.parseKey(pair.private);
+    const pub = utils.parseKey(pair.public);
+    if (key instanceof Error || pub instanceof Error) continue;
+    if (!key.isPrivateKey() || !key.getPublicSSH().equals(pub.getPublicSSH()))
+      throw new Error('SSH identity mismatch');
+    const message = Buffer.from('embedded identity validation');
+    if (pub.verify(message, key.sign(message)) !== true)
+      throw new Error('SSH identity validation failed');
+    return pair;
+  }
+  throw new Error('No usable SSH identity generated');
+}
+const host = freshPair(ssh2.utils);
+const user = freshPair(ssh2.utils);
 const key = ssh2.utils.parseKey(user.public);
 const pin = createHash('sha256').update(ssh2.utils.parseKey(host.public).getPublicSSH()).digest('base64').replace(/=+$/, '');
 const token = randomBytes(32).toString('hex');

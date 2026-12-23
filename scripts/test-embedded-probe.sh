@@ -24,3 +24,50 @@ result=0
 probe_result=0
 ( . "$fragment" )
 echo 'Probe configuration and failure propagation verified'
+
+# Verify fallback process selection with and without short-lived children.
+proc=$(mktemp -d)
+sed -n '/^watch_identity() {/,/^}/p' deploy/embedded/check.sh > "$proc/functions"
+. "$proc/functions"
+fixture() {
+    mkdir -p "$proc/$1"
+    echo wan-watchdog > "$proc/$1/comm"
+    echo "$1 (wan-watchdog) $2 $3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 $4 0" > "$proc/$1/stat"
+}
+fixture 20 S 1 501
+fixture 21 R 20 502
+fixture 22 S 21 503
+leader=$(watch_identity wan-watchdog "" "$proc")
+[ "$leader" = "wan-watchdog pid=20 start=501" ]
+mv "$proc/21" "$proc/finished"
+[ "$leader" = "$(watch_identity wan-watchdog "" "$proc")" ]
+fixture 20 S 1 900
+[ "$leader" != "$(watch_identity wan-watchdog "" "$proc")" ]
+fixture 23 S 1 901
+if watch_identity wan-watchdog "" "$proc" 2>/dev/null; then exit 1; fi
+[ "$leader" != "$(watch_identity wan-watchdog 20 "$proc")" ]
+fixture 20 Z 1 900
+if watch_identity wan-watchdog 20 "$proc" 2>/dev/null; then exit 1; fi
+echo 'Watchdog leader selection, helper churn, ambiguity and PID reuse verified'
+
+# Simulate a delayed health endpoint and a service that never replaces its PID.
+sed -n '/^for svc in mcp-viewer ssh-mcp; do$/,/^done$/p' deploy/embedded/check.sh |
+    sed 's@^    /etc/init.d/"$svc" restart@    mock_restart "$svc"@' > "$proc/restart"
+grep -q 'mock_restart' "$proc/restart"
+if grep -q /etc/init.d "$proc/restart"; then exit 1; fi
+mock_restart() { restarted=$1; }
+pid_of() {
+    if [ "$restarted" = "$1" ] && [ "$change" = yes ]; then echo 31; else echo 30; fi
+}
+sleep() { :; }
+check_listener() { return 0; }
+curl() { [ "$i" -ge 3 ]; }
+restarted=
+change=yes
+( . "$proc/restart"; [ "$i" = 3 ] )
+change=no
+if ( . "$proc/restart" ) >/dev/null; then exit 1; fi
+echo 'Delayed readiness and missing PID replacement verified'
+fixture 40 S 1 1000
+sed -i 's/wan-watchdog/gre-backhaul-wa/g' "$proc/40/comm" "$proc/40/stat"
+[ "$(watch_identity gre-backhaul-watchdog 40 "$proc")" = "gre-backhaul-watchdog pid=40 start=1000" ]
