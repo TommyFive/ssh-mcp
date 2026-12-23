@@ -37,3 +37,14 @@ separately. Never replace keys as a side effect of a binary upgrade.
 Audit data is volatile and rotates within each service start directory.
 Resource settings constrain V8 heap and file descriptors, not total RSS.
 Hosted tunnel setup and external access are outside this package.
+
+## Recovery after a missing fingerprint option
+
+Some firmware maps ssh-keygen to dropbearkey. Earlier bundles stopped at the
+fingerprint step after staging both releases. The corrected installer uses
+the packaged SSH library for the client identity and OpenSSL for the host pin.
+For this specific pre-account state only, run the verified replacement
+installer with the original release identifier followed by --resume-keygen.
+It checks the original binaries, service definitions, keys and account state.
+The unused client key is retained in a root-only directory. The isolated
+server key is reused. Other partial states require inspection.
