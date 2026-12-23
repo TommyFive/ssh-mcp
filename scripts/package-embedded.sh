@@ -51,6 +51,7 @@ npm ci --ignore-scripts
 npm run typecheck
 npm run build
 sh scripts/test-embedded-keygen.sh
+sh scripts/test-embedded-probe.sh
 npm audit --omit=dev --omit=optional --audit-level=high
 cp scripts/test-embedded.mjs /dest/test-embedded.mjs
 cp -R build package.json package-lock.json LICENSE* /dest/
