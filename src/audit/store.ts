@@ -38,7 +38,7 @@ export class AuditStore {
   /** Rotation threshold; injectable so tests exercise it without a 100MB file. */
   private maxFileSize: number;
 
-  constructor(logPath?: string, entropyScan = false, tamperEvident = false, maxFileSize = MAX_FILE_SIZE) {
+  constructor(logPath?: string, entropyScan = false, tamperEvident = false, maxFileSize = MAX_FILE_SIZE, private readonly archives = MAX_FILES, private readonly enforceRecordLimit = false) {
     this.logPath = logPath || getAuditLogPath();
     this.entropyScan = entropyScan;
     this.tamperEvident = tamperEvident;
@@ -88,6 +88,9 @@ export class AuditStore {
 
       const line = JSON.stringify(lineObj) + '\n';
 
+      if (this.enforceRecordLimit && Buffer.byteLength(line) > this.maxFileSize) {
+        throw new Error('Audit record exceeds restricted viewer file size.');
+      }
       await this.rotateIfNeeded(Buffer.byteLength(line));
       const stream = await this.ensureStream();
       await new Promise<void>((resolve, reject) => {
@@ -110,9 +113,8 @@ export class AuditStore {
       this.dirEnsured = true;
     }
 
-    this.writeStream = createWriteStream(this.logPath, { flags: 'a' });
-    // Force a fresh baseline read for the newly opened file.
-    this.bytesWritten = -1;
+    this.writeStream = createWriteStream(this.logPath, { flags: "a", mode: 0o600 });
+
     try { await chmod(this.logPath, 0o600); } catch { /* may not exist yet */ }
     return this.writeStream;
   }
@@ -167,7 +169,7 @@ export class AuditStore {
         this.writeStream = null;
       }
 
-      for (let i = MAX_FILES - 1; i > 0; i--) {
+      for (let i = this.archives - 1; i > 0; i--) {
         const oldPath = `${this.logPath}.${i}`;
         const newPath = `${this.logPath}.${i + 1}`;
         try {
@@ -177,6 +179,7 @@ export class AuditStore {
         }
       }
       await rename(this.logPath, `${this.logPath}.1`);
+      this.bytesWritten = 0;
     } catch (err: any) {
       if (err.code === 'ENOENT') return;
       throw err;

@@ -1019,13 +1019,15 @@ ssh-mcp --config=/path/to.toml   # custom config path
 For remote/web clients behind a reverse proxy with TLS:
 
 ```bash
-ssh-mcp --transport=http --httpPort=3000 --bearerToken=secret
-ssh-mcp --transport=http --httpPort=3000 --bearerToken=secret --rateLimit=60
+ssh-mcp --transport=http --httpPort=3000 --bearerTokenFile=/path/to/private-token
+ssh-mcp --transport=http --httpPort=3000 --bearerTokenFile=/path/to/private-token --rateLimit=60
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--bearerToken` | required | Bearer token for authentication (all routes except `GET /health`) |
+| `--bearerToken` | alternative | Inline HTTP credential. Prefer a token file to avoid exposing secrets in process listings. |
+| `--bearerTokenFile` | — | Absolute POSIX path to a service-owned regular file (0400 or 0600) containing a 32–4096 character bearer token. Supply exactly one HTTP credential. |
+| `--restrictedViewer` | off | Limit loopback HTTP to list-connections and read-command. Requires a token file, strict host verification and one pinned non-root production viewer key profile. See [embedded deployment](deploy/embedded/README.md). |
 | `--httpPort` | 3000 | HTTP listen port |
 | `--httpHost` | 127.0.0.1 | Bind address |
 | `--rateLimit` | 0 (off) | Max authenticated requests per minute, per client (0 = unlimited) |
@@ -1127,7 +1129,9 @@ Secrets are **never** passed as CLI arguments. A flag not in this table is refus
 | `--transport` | stdio | `stdio` or `http` |
 | `--httpPort` | 3000 | HTTP transport port |
 | `--httpHost` | 127.0.0.1 | HTTP bind address |
-| `--bearerToken` | — | Bearer token for HTTP transport auth (required for `--transport=http`) |
+| `--bearerToken` | — | Inline HTTP credential, mutually exclusive with the token file |
+| `--bearerTokenFile` | — | Absolute POSIX path to a service-owned regular file (0400 or 0600) containing a 32–4096 character bearer token. Supply exactly one HTTP credential. |
+| `--restrictedViewer` | off | Limit loopback HTTP to list-connections and read-command. Requires a token file, strict host verification and one pinned non-root production viewer key profile. See [embedded deployment](deploy/embedded/README.md). |
 | `--rateLimit` | 0 | Max authenticated requests per minute, per client (0 = unlimited) |
 | `--httpSessionTtl` | 1800000 | Idle timeout of an MCP client session over HTTP, in ms (a session with a request in flight or an open SSE stream does not expire). At the 64-session cap a new client evicts the least recently active session with no request in flight, one holding an SSE stream only when no other can go |
 | `--authFailureLimit` | 10 | Failed bearer-auth attempts allowed per client per minute (0 = off) |

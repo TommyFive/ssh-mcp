@@ -22,10 +22,11 @@ async function reportCommandFailure(call: () => Promise<ToolResult>) {
 export function registerCommandTools(
   { server, registry, policy }: ToolDeps,
   pipeline: Pipeline,
+  restrictedViewer = false,
 ) {
   const { runAudited, execAndReport, defaultProfileName } = pipeline;
 
-  server.tool(
+  if (!restrictedViewer) server.tool(
     'recommend-command-profile',
     D['recommend-command-profile'],
     {
@@ -66,6 +67,8 @@ export function registerCommandTools(
       ));
     },
   );
+
+  if (restrictedViewer) return;
 
   // ─── run-command ───────────────────────────────────────────────────────
   server.tool(

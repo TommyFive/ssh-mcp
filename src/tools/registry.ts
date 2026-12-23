@@ -35,12 +35,14 @@ export function registerTools(
   policy: PolicyEngine,
   audit: AuditStore,
   opts: Omit<ToolDeps, 'server' | 'registry' | 'policy' | 'audit'> = {},
+  restrictedViewer = false,
 ) {
   const deps: ToolDeps = { server, registry, policy, audit, ...opts };
   const pipeline = createPipeline(deps);
 
-  registerSessionTools(deps, pipeline);
-  registerCommandTools(deps, pipeline);
+  registerSessionTools(deps, pipeline, restrictedViewer);
+  registerCommandTools(deps, pipeline, restrictedViewer);
+  if (restrictedViewer) return;
   registerFileTools(deps, pipeline);
   registerReadCommandsBatch(deps, pipeline);
   registerIcmpHealthTool(deps, pipeline);

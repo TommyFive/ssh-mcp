@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { resolveBearerToken, validateRestrictedViewer } from './restricted-viewer.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { reportFatal } from './errors.js';
@@ -43,6 +44,9 @@ async function main() {
   const aclOptions = aclOptionsFromArgv(argv);
   const startup = await loadAppConfig(argv, aclOptions);
   const { config } = startup;
+  const restrictedViewer = flagEnabled(argv, 'restrictedViewer');
+  if (restrictedViewer) validateRestrictedViewer(argv, config);
+  const bearerToken = await resolveBearerToken(argv);
   const entropyScan = flagEnabled(argv, 'auditEntropyScan');
   const tamperEvident = flagEnabled(argv, 'auditTamperEvident');
 
@@ -63,7 +67,9 @@ async function main() {
 
   const registry = new ConnectionRegistry(config, hostKeyMode);
   const policy = new PolicyEngine(resolvePolicyRules(config.profiles, config.policy));
-  const audit = new AuditStore(undefined, entropyScan, tamperEvident);
+  const audit = restrictedViewer
+    ? new AuditStore(undefined, true, tamperEvident, 1024 * 1024, 9, true)
+    : new AuditStore(undefined, entropyScan, tamperEvident);
 
   if (opa) {
     policy.setOpaUrl(opa.url, opa.failClosed, opa.timeoutMs);
@@ -80,10 +86,10 @@ async function main() {
     // capabilities moved from serverInfo to ServerOptions in SDK 1.30.
     const server = new McpServer(
       { name: 'SSH MCP Server', version: SERVER_VERSION },
-      { capabilities: { tools: {}, resources: {} } },
+      { capabilities: restrictedViewer ? { tools: {} } : { tools: {}, resources: {} } },
     );
-    registerTools(server, registry, policy, audit, { localPath, reloader });
-    registerResources(server, registry);
+    registerTools(server, registry, policy, audit, { localPath, reloader }, restrictedViewer);
+    if (!restrictedViewer) registerResources(server, registry);
     return server;
   };
 
@@ -94,7 +100,7 @@ async function main() {
     await startHttpServer(createMcpServer, {
       port: parseInt(argv.httpPort as string) || 3000,
       host: (argv.httpHost as string) || '127.0.0.1',
-      bearerToken: argv.bearerToken as string | undefined,
+      bearerToken,
       rateLimit: parseInt(argv.rateLimit as string) || 0,
       ...http,
       trustProxy: flagEnabled(argv, 'trustProxy'),
@@ -161,7 +167,8 @@ async function main() {
   process.on('SIGTERM', cleanup);
   // Before this, SIGHUP's default action killed the process without flushing the audit
   // log. Now it reloads the config, except on Windows; see installSighupReload.
-  installSighupReload(reloader);
+  if (restrictedViewer) process.on('SIGHUP', () => console.error('Restricted viewer ignores reload requests.'));
+  else installSighupReload(reloader);
 }
 
 const isTestMode = process.env.SSH_MCP_TEST === '1';
