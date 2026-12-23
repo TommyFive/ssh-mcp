@@ -11,8 +11,22 @@ if echo "$listeners" | grep -E ':(2222|3000)[[:space:]]'; then exit 1; fi
 check_listener() {
     ss -lnt | awk -v port="$1" '$4 ~ ":" port "$" {n++; if($4=="127.0.0.1:" port)ok=1} END{exit !(ok && n==1)}'
 }
+baseline() {
+    ss -lnt | awk -v addr="$main" '$4 == addr ":22" {print $4}'
+    for svc in wan-watchdog gre-backhaul-watchdog; do
+        echo "$svc"
+        ubus call service list "{\"name\":\"$svc\"}" | awk '/"running"|"pid"/'
+    done
+    # Print only process IDs and names, never command lines or environment.
+    for f in /proc/[0-9]*/comm; do
+        IFS= read -r name 2>/dev/null < "$f" || continue
+        case "$name" in *wan-watch*|*gre-backhaul*) echo "$f $name";; esac
+    done
+}
+before=$(baseline)
+printf '%s\n' "$before"
 trap 'sh "$r/embedded/rollback.sh"' EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 /etc/init.d/mcp-viewer start
 sleep 2
 check_listener 2222
@@ -37,7 +51,14 @@ acceptance() {
         [ "$(id -u)" = 791 ] && [ "$(id -g)" = 791 ] || exit 1
         export LD_LIBRARY_PATH=/opt/ssh-mcp/current/runtime/lib
         exec /opt/ssh-mcp/current/runtime/bin/node /opt/ssh-mcp/current/embedded/acceptance.mjs
-    '
+    ' &
+    test_pid=$!
+    while kill -0 "$test_pid" 2>/dev/null; do
+        awk 'FNR==1{target=0} /^Uid:/ {target=($2==791 || $2==792)} /^VmRSS:/ && target {print FILENAME, $2, "KiB"}' /proc/[0-9]*/status 2>/dev/null || :
+        head -n 1 /proc/loadavg
+        sleep 1
+    done
+    wait "$test_pid"
 }
 acceptance
 for service in mcp-viewer ssh-mcp; do
@@ -48,5 +69,8 @@ check_listener 2222
 check_listener 3000
 acceptance
 sh "$r/embedded/rollback.sh"
-trap - EXIT INT TERM
+trap - EXIT INT TERM HUP
+after=$(baseline)
+printf '%s\n' "$after"
+[ "$before" = "$after" ] || { echo "Listener or watchdog baseline changed. Review required."; exit 1; }
 echo "Local acceptance and stop verified. No tunnel started."
