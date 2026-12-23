@@ -21,6 +21,7 @@ const CLOSE_NOTES: Record<CloseOutcome, string> = {
 export function registerSessionTools(
   { server, registry }: ToolDeps,
   pipeline: Pipeline,
+  restrictedViewer = false,
 ) {
   const { runAudited, resolveConn, auditResult, auditFailure, makeCtx, defaultProfileName } = pipeline;
 
@@ -50,6 +51,8 @@ export function registerSessionTools(
       return textResult(lines.join('\n'));
     },
   );
+
+  if (restrictedViewer) return;
 
   // ─── list-sessions ─────────────────────────────────────────────────────
   server.tool(

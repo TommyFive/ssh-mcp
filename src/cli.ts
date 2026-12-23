@@ -41,6 +41,16 @@ function nothingRequested(argv: Argv): boolean {
 export function parseArgv(args: string[] = process.argv.slice(2)): Argv {
   // Typed as Argv on the way out although any `--word` lands here: the keys are what
   // `checkUnknownFlags` exists to check, and everything after it may rely on the type.
+  if (args.some((arg) => arg === '--restrictedViewer' || arg.startsWith('--restrictedViewer='))) {
+    const seen = new Set<string>();
+    for (const arg of args) {
+      const [name] = arg.split('=', 1);
+      if (!arg.startsWith('--') || seen.has(name) || (name === '--restrictedViewer' && arg !== name)) {
+        throw new OperatorError('Use --restrictedViewer once without a value, and no duplicate or positional arguments.');
+      }
+      seen.add(name);
+    }
+  }
   const config: Record<string, string | null> = {};
   for (const arg of args) {
     if (arg.startsWith('--')) {
@@ -147,7 +157,7 @@ const REMOVED_V1_FLAGS: Record<string, string> = {
 export const KNOWN_FLAGS = [
   'config', 'host', 'user', 'port', 'key', 'workdir', 'group',
   'timeout', 'maxChars', 'sessionMax', 'sessionTtl',
-  'transport', 'httpPort', 'httpHost', 'bearerToken', 'rateLimit', 'httpSessionTtl',
+  'transport', 'httpPort', 'httpHost', 'bearerToken', 'bearerTokenFile', 'restrictedViewer', 'rateLimit', 'httpSessionTtl',
   'authFailureLimit', 'trustProxy', 'trustedProxies', 'allowedHosts',
   'hostKeyMode', 'insecureHostKey',
   'allowUncheckedConfigAcl', 'strictConfigAcl',
