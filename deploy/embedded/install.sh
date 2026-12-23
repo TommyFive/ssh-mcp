@@ -102,9 +102,15 @@ else
         [ -f "$path" ] && [ -s "$path" ] && [ ! -L "$path" ] || exit 1
         ls -nd "$path" | awk '$3==0 && $1 ~ /^-rw-/ {ok=1} END{exit !ok}'
     done
-    for path in "$c/token" "$c/config.toml" "$m/auth/authorized_keys" "$m/previous-key" "$c/id_ed25519.pub"; do
+    for path in "$c/token" "$c/config.toml" "$m/auth/authorized_keys" "$m/previous-key"; do
         if [ -e "$path" ] || [ -L "$path" ]; then echo "Unexpected state: $path"; exit 1; fi
     done
+    [ ! -L "$c/id_ed25519.pub" ]
+    if [ -e "$c/id_ed25519.pub" ]; then
+        [ -f "$c/id_ed25519.pub" ]
+        oldpub=$(dropbearkey -y -f "$c/id_ed25519" | awk '/^ssh-ed25519 / {print $1,$2}')
+        [ -n "$oldpub" ] && [ "$oldpub" = "$(awk '{print $1,$2}' "$c/id_ed25519.pub")" ] || exit 1
+    fi
     [ -x "$r/embedded/forced.sh" ]
     [ -x "$t/current/bin/tunnel-client" ]
 fi
@@ -139,6 +145,9 @@ JS
 [ -s "$pair/key" ] && [ -s "$pair/key.pub" ] || exit 1
 if [ "$mode" = --resume-keygen ]; then
     mkdir -m 700 "$m/previous-key"
+    if [ -f "$c/id_ed25519.pub" ]; then
+        mv "$c/id_ed25519.pub" "$m/previous-key/id_ed25519.pub"
+    fi
     mv "$c/id_ed25519" "$m/previous-key/id_ed25519"
 fi
 mv "$pair/key" "$c/id_ed25519"
