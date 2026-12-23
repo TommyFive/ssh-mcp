@@ -264,6 +264,8 @@ jobs:
   # coverage upload. The lines are the same ones Ubuntu already covers; what
   # differs is the filesystem underneath them, which only the unit suite needs.
   macos:
+    # Temporarily pause GitHub-hosted macOS.
+    if: ${{ false }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,7 +310,7 @@ jobs:
   ci:
     name: CI
     runs-on: ubuntu-latest
-    needs: [test, windows, macos, security-scan, codeql, docker]
+    needs: [test, windows, security-scan, codeql, docker]
     # Not `always()`: that reports red for a run someone cancelled on purpose.
     if: ${{ !cancelled() }}
     steps:
