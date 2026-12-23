@@ -14,17 +14,51 @@ if echo "$listeners" | grep -E ':(2222|3000)[[:space:]]'; then exit 1; fi
 check_listener() {
     ss -lnt | awk -v port="$1" '$4 ~ ":" port "$" {n++; if($4=="127.0.0.1:" port)ok=1} END{exit !(ok && n==1)}'
 }
-baseline() {
-    ss -lnt | awk -v addr="$main" '$4 == addr ":22" {print $4}'
-    for svc in wan-watchdog gre-backhaul-watchdog; do
-        echo "$svc"
-        state=$(ubus call service list "{\"name\":\"$svc\"}" 2>/dev/null) || state=""
-        echo "$state" | awk '/"running"|"pid"/ {print} /"running":[[:space:]]*true/ {ok=1} END{if(!ok)print "running state unverified via ubus"}'
-    done
-    # Print only process IDs and names, never command lines or environment.
-    for f in /proc/[0-9]*/comm; do
+# Keep only the service leader. Forked helpers can inherit the same comm.
+# /proc/<pid>/stat field 22 is the start tick, protecting against PID reuse.
+watch_identity() {
+    svc=$1
+    advertised=$2
+    proc=$3
+    count=0
+    for f in "$proc"/[0-9]*/comm; do
         IFS= read -r name 2>/dev/null < "$f" || continue
-        case "$name" in *wan-watch*|*gre-backhaul*) echo "$f $name";; esac
+        case "$svc:$name" in
+            wan-watchdog:wan-watchdog*|gre-backhaul-watchdog:gre-backhaul*) ;;
+            *) continue ;;
+        esac
+        IFS= read -r line 2>/dev/null < "${f%/*}/stat" || continue
+        pid=${line%% *}
+        [ "$f" = "$proc/$pid/comm" ] || continue
+        case "$line" in "$pid ($name) "*) ;; *) continue ;; esac
+        # Strip pid and comm. State, parent and start time are now 1, 2, 20.
+        set -- ${line##*) }
+        [ "$#" -ge 20 ] || continue
+        case "$1" in Z|X|x|T|t) continue ;; esac
+        if [ -n "$advertised" ]; then
+            [ "$pid" = "$advertised" ] || continue
+        else
+            [ "$2" = 1 ] || continue
+        fi
+        identity="$svc pid=$pid start=${20}"
+        count=$((count+1))
+    done
+    if [ "$count" != 1 ]; then
+        echo "Cannot identify a unique live leader for $svc" >&2
+        return 1
+    fi
+    echo "$identity"
+}
+baseline() {
+    ss -lnt | awk -v addr="$main" '$4 == addr ":22" {print $4; found=1} END {exit !found}' || return 1
+    for service_name in wan-watchdog gre-backhaul-watchdog; do
+        state=$(ubus call service list "{\"name\":\"$service_name\"}" 2>/dev/null) || state=""
+        advertised=$(printf '%s\n' "$state" | awk '/"pid":/ {gsub(/[^0-9]/,"",$2);print $2}')
+        if printf '%s\n' "$state" | grep -Eq '"running":[[:space:]]*false'; then
+            echo "$service_name reported stopped" >&2
+            return 1
+        fi
+        watch_identity "$service_name" "$advertised" /proc || return 1
     done
 }
 # A UID, GID and no_new_privs alone do not enable a jail in procd.
@@ -106,13 +140,36 @@ acceptance() {
     wait "$test_pid"
 }
 acceptance
-for service in mcp-viewer ssh-mcp; do
-    /etc/init.d/"$service" restart
-    sleep 2
+echo "=== First acceptance passed ==="
+pid_of() {
+    ubus call service list "{\"name\":\"$1\"}" | awk '/"pid":/ {gsub(/[^0-9]/,"",$2);print $2;exit}'
+}
+for svc in mcp-viewer ssh-mcp; do
+    port=2222
+    [ "$svc" = mcp-viewer ] || port=3000
+    old=$(pid_of "$svc")
+    [ -n "$old" ] || { echo "Missing original PID for $svc"; exit 1; }
+    echo "=== Restarting $svc PID $old ==="
+    /etc/init.d/"$svc" restart || { echo "restart failed: $?"; exit 1; }
+    i=0
+    while :; do
+        sleep 1
+        i=$((i+1))
+        new=$(pid_of "$svc")
+        echo "$svc attempt $i PID $new"
+        if [ -n "$old" ] && [ -n "$new" ] && [ "$new" != "$old" ] && check_listener "$port"; then
+            if [ "$port" = 2222 ] || curl --noproxy "*" -fs --max-time 2 http://127.0.0.1:3000/health >/dev/null; then
+                break
+            fi
+        fi
+        [ "$i" -lt 30 ] || { echo "Timeout $svc"; exit 1; }
+    done
 done
+echo "=== Post-restart acceptance ==="
 check_listener 2222
 check_listener 3000
 acceptance
+echo "=== Second acceptance passed ==="
 sh "$r/embedded/rollback.sh"
 trap - EXIT INT TERM HUP
 after=$(baseline)
